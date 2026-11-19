@@ -1,0 +1,275 @@
+<?php
+include "../config/cors.php";
+require_once "../config/db.php";
+require_once "../config/on_site_helpers.php";
+require_once "../config/section_timetable.php";
+require_once "../config/grade_timetable.php";
+
+header("Content-Type: application/json");
+on_site_require_staff($conn);
+
+function section_creation_error(int $status, string $message, EnrollmentPdoConnection $conn): void
+{
+    http_response_code($status);
+    echo json_encode(["success" => false, "message" => $message]);
+    $conn->close();
+    exit;
+}
+
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    section_creation_error(405, "Only POST requests are allowed.", $conn);
+}
+
+$data = on_site_request_data();
+$gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
+if (!$gradeLevel || $gradeLevel < 1) {
+    section_creation_error(400, "A valid grade_level is required.", $conn);
+}
+
+$sectionEntries = $data["sections"] ?? null;
+if (!is_array($sectionEntries)) {
+    $names = $data["section_names"] ?? null;
+    if (is_array($names)) {
+        $sectionEntries = $names;
+    } elseif (isset($data["number_of_sections"])) {
+        $numberOfSections = filter_var($data["number_of_sections"], FILTER_VALIDATE_INT);
+        if (!$numberOfSections || $numberOfSections < 1) {
+            section_creation_error(400, "number_of_sections must be a positive integer.", $conn);
+        }
+        $sectionEntries = [];
+        for ($index = 1; $index <= $numberOfSections; $index++) {
+            $sectionEntries[] = "Section " . $index;
+        }
+    } elseif (isset($data["section_name"])) {
+        $sectionEntries = [[
+            "section_name" => $data["section_name"],
+            "strand_id" => $data["strand_id"] ?? null,
+            "max_capacity" => $data["max_capacity"] ?? 50
+        ]];
+    } else {
+        section_creation_error(400, "Provide sections, section_names, or number_of_sections.", $conn);
+    }
+}
+
+if (count($sectionEntries) < 1) {
+    section_creation_error(400, "At least one section is required.", $conn);
+}
+if (isset($data["number_of_sections"])) {
+    $requestedCount = filter_var($data["number_of_sections"], FILTER_VALIDATE_INT);
+    if (!$requestedCount || $requestedCount < 1 || $requestedCount !== count($sectionEntries)) {
+        section_creation_error(400, "number_of_sections must match the submitted section entries.", $conn);
+    }
+}
+
+$commonTimetable = $data["grade_timetable"] ?? $data["common_timetable"] ?? null;
+$commonSubjects = null;
+$commonPeriods = null;
+$commonConfig = null;
+if ($commonTimetable !== null) {
+    if (!is_array($commonTimetable)) {
+        section_creation_error(400, "grade_timetable must be an object.", $conn);
+    }
+    if (!isset($commonTimetable["grade_level"])) {
+        $commonTimetable["grade_level"] = $gradeLevel;
+    }
+    $commonSubjectsRaw = $commonTimetable["subjects"] ?? $data["subjects"] ?? null;
+    if (!is_array($commonSubjectsRaw)) {
+        section_creation_error(400, "The common grade_timetable must include a subjects array.", $conn);
+    }
+    try {
+        $commonConfig = normalize_grade_timetable_config($commonTimetable);
+        $commonSubjects = normalize_grade_timetable_subjects(
+            $commonSubjectsRaw,
+            $commonConfig["total_subjects"]
+        );
+        $commonPeriods = generate_grade_timetable_periods($commonConfig, $commonSubjects);
+    } catch (InvalidArgumentException $exception) {
+        section_creation_error(400, $exception->getMessage(), $conn);
+    }
+    if ($commonConfig["grade_level"] !== $gradeLevel) {
+        section_creation_error(400, "grade_timetable.grade_level must match the selected grade_level.", $conn);
+    }
+}
+
+$sections = [];
+$seenNames = [];
+foreach ($sectionEntries as $entry) {
+    if (is_array($entry)) {
+        $sectionName = trim((string)($entry["section_name"] ?? $entry["name"] ?? ""));
+        $strandRaw = $entry["strand_id"] ?? $data["strand_id"] ?? null;
+        $capacityRaw = $entry["max_capacity"] ?? $data["max_capacity"] ?? 50;
+    } else {
+        $sectionName = trim((string)$entry);
+        $strandRaw = $data["strand_id"] ?? null;
+        $capacityRaw = $data["max_capacity"] ?? 50;
+    }
+
+    if ($sectionName === "" || strlen($sectionName) > 255) {
+        section_creation_error(400, "Every section must have a non-blank name of at most 255 characters.", $conn);
+    }
+    $nameKey = strtolower($sectionName);
+    if (isset($seenNames[$nameKey])) {
+        section_creation_error(400, "Duplicate section names are not allowed within the selected grade level.", $conn);
+    }
+    $seenNames[$nameKey] = true;
+
+    $strandId = null;
+    if ($strandRaw !== null && trim((string)$strandRaw) !== "") {
+        $strandId = filter_var($strandRaw, FILTER_VALIDATE_INT);
+        if (!$strandId || $strandId < 1) {
+            section_creation_error(400, "strand_id must be a positive integer when provided.", $conn);
+        }
+    }
+
+    $maxCapacity = filter_var($capacityRaw, FILTER_VALIDATE_INT);
+    if ($maxCapacity === false || $maxCapacity < 1) {
+        section_creation_error(400, "max_capacity must be a positive integer.", $conn);
+    }
+
+    if (is_array($entry) && (isset($entry["subjects"]) || isset($entry["total_subjects"])
+        || isset($entry["timetable_settings"]))) {
+        section_creation_error(
+            400,
+            "Configure subjects once in the grade_timetable object, not separately for each section.",
+            $conn
+        );
+    }
+
+    $sections[] = [
+        "section_name" => $sectionName,
+        "strand_id" => $strandId,
+        "max_capacity" => $maxCapacity
+    ];
+}
+
+$createdSections = [];
+$createdSectionIds = [];
+$settingId = null;
+$appliedPeriods = [];
+
+$conn->begin_transaction();
+try {
+    $duplicateCheck = $conn->prepare(
+        "SELECT section_id, section_name
+         FROM sections
+         WHERE grade_level = ? AND LOWER(section_name) = LOWER(?)
+         LIMIT 1
+         FOR UPDATE"
+    );
+    $insertSection = $conn->prepare(
+        "INSERT INTO sections (section_name, grade_level, strand_id, max_capacity, current_capacity)
+         VALUES (?, ?, ?, ?, 0)"
+    );
+    if (!$duplicateCheck || !$insertSection) {
+        throw new RuntimeException("Could not prepare section creation.");
+    }
+
+    foreach ($sections as $section) {
+        $sectionName = $section["section_name"];
+        $duplicateCheck->bind_param("is", $gradeLevel, $sectionName);
+        if (!$duplicateCheck->execute()) {
+            throw new RuntimeException("Could not validate section names.");
+        }
+        $duplicateResult = $duplicateCheck->get_result();
+        if ($duplicateResult->num_rows > 0) {
+            $existingSection = $duplicateResult->fetch_assoc();
+            throw new DomainException(
+                "Section name '" . $existingSection["section_name"] . "' already exists for Grade "
+                . $gradeLevel . "; no sections were created."
+            );
+        }
+
+        $strandId = $section["strand_id"];
+        $maxCapacity = $section["max_capacity"];
+        $insertSection->bind_param("siii", $sectionName, $gradeLevel, $strandId, $maxCapacity);
+        if (!$insertSection->execute()) {
+            throw new RuntimeException("Could not create the sections.");
+        }
+        $sectionId = (int)$conn->insert_id;
+        $createdSectionIds[] = $sectionId;
+
+        $createdSections[] = [
+            "section_id" => $sectionId,
+            "section_name" => $sectionName,
+            "grade_level" => $gradeLevel
+        ];
+    }
+
+    if ($commonConfig !== null) {
+        $settingId = insert_grade_timetable_configuration(
+            $conn,
+            $commonConfig,
+            $commonSubjects,
+            $commonPeriods
+        );
+        apply_grade_timetable_to_sections(
+            $conn,
+            $gradeLevel,
+            $createdSectionIds,
+            explode(",", $commonConfig["selected_days"]),
+            $commonPeriods
+        );
+        $appliedPeriods = $commonPeriods;
+    } else {
+        $commonSettingStmt = $conn->prepare(
+            "SELECT setting_id, generated
+             FROM timetable_settings
+             WHERE grade_level = ? AND section_id IS NULL
+             LIMIT 1
+             FOR UPDATE"
+        );
+        if (!$commonSettingStmt) {
+            throw new RuntimeException("Could not check the existing grade-level timetable.");
+        }
+        $commonSettingStmt->bind_param("i", $gradeLevel);
+        if (!$commonSettingStmt->execute()) {
+            $commonSettingStmt->close();
+            throw new RuntimeException("Could not check the existing grade-level timetable.");
+        }
+        $commonSettingResult = $commonSettingStmt->get_result();
+        if ($commonSettingResult->num_rows === 1) {
+            $commonSetting = $commonSettingResult->fetch_assoc();
+            $settingId = (int)$commonSetting["setting_id"];
+            if ($commonSetting["generated"] === "Yes") {
+                if (!apply_grade_timetable_to_new_sections(
+                    $conn,
+                    $gradeLevel,
+                    $createdSectionIds,
+                    $settingId
+                )) {
+                    throw new DomainException("The saved grade-level timetable has an incomplete subject list.");
+                }
+                $appliedPeriods = load_grade_timetable_periods($conn, $settingId);
+            }
+        }
+        $commonSettingResult->free();
+        $commonSettingStmt->close();
+    }
+
+    $duplicateCheck->close();
+    $insertSection->close();
+    if (!$conn->commit()) {
+        throw new RuntimeException("Could not commit section creation.");
+    }
+} catch (DomainException $exception) {
+    $conn->rollback();
+    section_creation_error(409, $exception->getMessage(), $conn);
+} catch (InvalidArgumentException $exception) {
+    $conn->rollback();
+    section_creation_error(400, $exception->getMessage(), $conn);
+} catch (Throwable $exception) {
+    $conn->rollback();
+    error_log("Section creation failed: " . $exception->getMessage());
+    section_creation_error(500, "Section creation could not be completed. No sections were saved.", $conn);
+}
+
+$conn->close();
+echo json_encode([
+    "success" => true,
+    "message" => "Section(s) created successfully.",
+    "count" => count($createdSections),
+    "sections" => $createdSections,
+    "timetable_setting_id" => $settingId,
+    "timetable_applied" => count($appliedPeriods) > 0
+]);
+?>

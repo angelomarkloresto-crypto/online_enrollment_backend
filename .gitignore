@@ -1,0 +1,59 @@
+/config/private-config/smtp-config.php
+/config/private-config/paddleocr-token.php
+/config/private-config/
+*.log
+/.env
+/.env.*
+!/.env.example
+**/.env
+**/.env.*
+!/.env.example
+!/ai/python/.env.example
+/ai/python/.env
+/ai/python/.env.*
+!/ai/python/.env.example
+/credentials/
+**/credentials/
+/API key.txt
+/.venv*/
+**/node_modules/
+**/private-config/
+**/*.pem
+**/*.key
+**/*.p8
+**/*.p12
+**/*.pfx
+/check_pgsql.php
+/test_supabase.php
+/init_database.php
+/database_setup.sql
+/online_enrollment_supabase_migration.sql
+/scripts/
+/test_images/
+/ocr/python/sample.jpg
+/ai/python/test_input.json
+/paddleocr-api-test/psa-result.json
+/paddleocr-api-test/result.json
+/paddleocr-api-test/psa-readable.txt
+/paddleocr-api-test/ocr_readable.txt
+/paddleocr-api-test/response.txt
+/uploads/*
+!/uploads/**/.htaccess
+
+# Local OCR test data
+paddleocr-api-test/
+
+# Deprecated PHP files
+recycle/
+
+# Runtime uploads
+uploads/
+
+# Legacy PHPMailer library (unused by active backend)
+PHPMailer-master/
+
+# Python virtual environments and cache
+.venv-api/
+**/.venv-api/
+**/__pycache__/
+*.pyc

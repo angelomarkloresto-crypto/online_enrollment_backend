@@ -12,7 +12,7 @@ RUN apt-get update \
         python3 \
         python3-pil \
     && docker-php-ext-install curl dom mbstring pdo_pgsql zip \
-    && php -r 'foreach (["PDO", "curl", "dom", "fileinfo", "mbstring", "openssl", "pdo_pgsql", "zip"] as $$extension) { if (!extension_loaded($$extension)) { fwrite(STDERR, "Missing PHP extension: " . $$extension . PHP_EOL); exit(1); } } if (!function_exists("proc_open")) { fwrite(STDERR, "Missing PHP function: proc_open" . PHP_EOL); exit(1); }' \
+    && php -r 'foreach (["PDO", "curl", "dom", "fileinfo", "mbstring", "openssl", "pdo_pgsql", "zip"] as $extension) { if (!extension_loaded($extension)) { fwrite(STDERR, "Missing PHP extension: " . $extension . PHP_EOL); exit(1); } } if (!function_exists("proc_open")) { fwrite(STDERR, "Missing PHP function: proc_open" . PHP_EOL); exit(1); }' \
     && a2enmod headers rewrite \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,7 +25,7 @@ RUN chmod 755 /usr/local/bin/start-apache
 WORKDIR /var/www/html
 COPY . /var/www/html
 
-RUN cd /var/www/html/paddleocr-api-test \
+RUN cd /var/www/html/ocr \
     && npm ci --omit=dev \
     && test -f /var/www/html/ocr/run_ocr.mjs
 

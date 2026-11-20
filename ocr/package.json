@@ -1,0 +1,9 @@
+{
+  "name": "enrollment-ocr-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production Node.js dependencies for the enrollment OCR bridge.",
+  "dependencies": {
+    "@paddleocr/api-sdk": "^0.2.3"
+  }
+}

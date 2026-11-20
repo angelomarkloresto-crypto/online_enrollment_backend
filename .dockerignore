@@ -20,6 +20,7 @@
 /scripts/
 /tests/
 /test_images/
+/paddleocr-api-test/
 /database_setup.sql
 /online_enrollment_supabase_migration.sql
 /init_database.php
@@ -40,9 +41,3 @@
 /ai/python/conversation_memory.py
 /ai/python/extract_average.py
 /ai/python/test_input.json
-/paddleocr-api-test/node_modules/
-/paddleocr-api-test/test.mjs
-/paddleocr-api-test/*.json
-!/paddleocr-api-test/package.json
-!/paddleocr-api-test/package-lock.json
-/paddleocr-api-test/*.txt

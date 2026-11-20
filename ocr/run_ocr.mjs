@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const require = createRequire(
-  new URL("../paddleocr-api-test/package.json", import.meta.url),
+  new URL("./package.json", import.meta.url),
 );
 const { PaddleOCRClient } = require("@paddleocr/api-sdk");
 

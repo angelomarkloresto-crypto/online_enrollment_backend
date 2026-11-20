@@ -19,11 +19,31 @@ require_once "../config/admin_auth.php";
                 exit();
                 
         }
+
+        $adminLoginDiagnosticsEnabled = getenv("ADMIN_LOGIN_DIAGNOSTICS") === "true";
+        $databaseIdentity = null;
+        if ($adminLoginDiagnosticsEnabled) {
+            try {
+                $identityStmt = $conn->query("SELECT current_user, session_user");
+                $databaseIdentity = $identityStmt->fetch_assoc();
+                $identityStmt->close();
+            } catch (Throwable $exception) {
+                $databaseIdentity = null;
+            }
+        }
+
         $stmt = $conn->prepare("SELECT admin_id, email, password FROM admins WHERE email = ?");
         $stmt->bind_param("s", $email);
         $stmt->execute();
         $result = $stmt->get_result();
         if($result->num_rows === 0){
+            if ($adminLoginDiagnosticsEnabled) {
+                error_log("admin_login_diagnostic " . json_encode([
+                    "current_user" => $databaseIdentity["current_user"] ?? "unavailable",
+                    "session_user" => $databaseIdentity["session_user"] ?? "unavailable",
+                    "row_found" => false
+                ], JSON_INVALID_UTF8_SUBSTITUTE));
+            }
             echo json_encode([
                 "success" => false,
                 "message" => "Invalid email or password."
@@ -31,7 +51,20 @@ require_once "../config/admin_auth.php";
             exit();
         }
         $admin = $result->fetch_assoc();
-        if(!password_verify($password, $admin['password'])){
+        $storedPasswordHash = $admin['password'];
+        $passwordVerified = password_verify($password, $storedPasswordHash);
+        if ($adminLoginDiagnosticsEnabled) {
+            $passwordHashInfo = password_get_info($storedPasswordHash);
+            error_log("admin_login_diagnostic " . json_encode([
+                "current_user" => $databaseIdentity["current_user"] ?? "unavailable",
+                "session_user" => $databaseIdentity["session_user"] ?? "unavailable",
+                "row_found" => true,
+                "password_hash_algorithm" => $passwordHashInfo["algoName"] === "bcrypt" ? "bcrypt" : "other",
+                "password_hash_length" => strlen($storedPasswordHash),
+                "password_verified" => $passwordVerified
+            ], JSON_INVALID_UTF8_SUBSTITUTE));
+        }
+        if(!$passwordVerified){
             echo json_encode([
                 "success" => false,
                 "message" => "Invalid email or password."

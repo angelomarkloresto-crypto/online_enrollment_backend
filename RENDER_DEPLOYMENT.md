@@ -67,6 +67,27 @@ approved trusted process. `admin_register.php` is disabled when
 account. Do not enable a non-production environment on Render to bypass this
 protection.
 
+### One-time initial administrator provisioning
+
+The CLI-only `scripts/provision_first_admin.php` tool is included in the PHP
+image; Apache denies HTTP access to `/scripts/`. From an authorized Render Shell
+for the PHP service, run:
+
+```sh
+php /var/www/html/scripts/provision_first_admin.php
+```
+
+Keep `APP_ENV=production`. The tool accepts no arguments, requires an
+interactive terminal, prompts for the administrator email and a hidden
+password twice, and requires a password of 15 to 72 bytes. It acquires a
+transaction-scoped PostgreSQL table lock, refuses if any admin row exists, and
+inserts only the first admin using a `PASSWORD_DEFAULT` hash. It cannot reset
+or add administrators after the first. Run it only once, do not pipe input to
+it, and never put passwords in shell history or command arguments. If the
+database role cannot take the lock or insert the row, stop and use an approved
+database-operator process; do not alter grants or bypass the production
+registration restriction.
+
 ## Python chatbot service
 
 Create a separate Render **Web Service** using the repository root as its

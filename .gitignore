@@ -29,6 +29,9 @@
 /database_setup.sql
 /online_enrollment_supabase_migration.sql
 /scripts/
+/scripts/*
+!/scripts/
+!/scripts/provision_first_admin.php
 /test_images/
 /ocr/python/sample.jpg
 /ai/python/test_input.json
@@ -51,9 +54,3 @@ uploads/
 
 # Legacy PHPMailer library (unused by active backend)
 PHPMailer-master/
-
-# Python virtual environments and cache
-.venv-api/
-**/.venv-api/
-**/__pycache__/
-*.pyc

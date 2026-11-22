@@ -29,17 +29,14 @@ try {
 
     $message = trim((string) $data["message"]);
 
-    // Basic length guard: keeps the shell command from ballooning on very
-    // long input and gives the user a clear reason instead of a silent fail.
+    // Keep requests within the Python service's message length limit.
     if (mb_strlen($message) > MAX_MESSAGE_LENGTH) {
         http_response_code(400);
         echo json_encode(["success" => false, "message" => "Message is too long (max " . MAX_MESSAGE_LENGTH . " characters)."]);
         exit;
     }
 
-    // Role identifies who is talking to Hirumi (student vs admin). Both
-    // still hit this same endpoint; the Python engine adjusts behavior
-    // based on this value rather than the frontend using a separate route.
+    // Role identifies who is talking to Hirumi. All roles use this endpoint.
     $allowedRoles = ["student", "staff", "admin"];
     $role = isset($data["role"]) ? strtolower(trim((string) $data["role"])) : "student";
     if (!in_array($role, $allowedRoles, true)) {
@@ -125,13 +122,39 @@ try {
         CURLOPT_PROTOCOLS => $isLocalDevelopmentUrl ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS
     ]);
     $responseBody = curl_exec($curl);
-    $curlError = curl_error($curl);
+    $curlErrorCode = curl_errno($curl);
     $httpStatus = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
     curl_close($curl);
     if (!is_string($responseBody)) {
-        error_log("Hirumi AI API request failed: " . $curlError);
+        error_log("Hirumi AI API request failed (cURL error " . $curlErrorCode . ").");
         http_response_code(502);
         echo json_encode(["success" => false, "message" => "Hirumi's AI service could not be reached."]);
+        exit;
+    }
+
+    if ($httpStatus < 200 || $httpStatus >= 300) {
+        $responseStatus = 502;
+        $safeMessage = "Hirumi's AI service could not process the request.";
+        if ($httpStatus === 400) {
+            $responseStatus = 400;
+            $safeMessage = "Hirumi could not process the request.";
+        } elseif ($httpStatus === 413) {
+            $responseStatus = 413;
+            $safeMessage = "The request is too large for Hirumi's AI service.";
+        } elseif ($httpStatus === 429) {
+            $responseStatus = 429;
+            $safeMessage = "Hirumi's AI service is temporarily rate-limited. Please try again shortly.";
+        } elseif ($httpStatus === 503) {
+            $responseStatus = 503;
+            $safeMessage = "Hirumi's AI service is temporarily unavailable.";
+        }
+        error_log("Hirumi AI API returned HTTP " . $httpStatus . ".");
+        http_response_code($responseStatus);
+        echo json_encode([
+            "success" => false,
+            "message" => $safeMessage,
+            "code" => $responseStatus
+        ]);
         exit;
     }
 
@@ -139,22 +162,35 @@ try {
     if (!is_array($decoded)) {
         error_log("Hirumi AI API returned an invalid JSON response (HTTP " . $httpStatus . ").");
         http_response_code(502);
-        echo json_encode(["success" => false, "message" => "Hirumi's AI service returned an invalid response."]);
-        exit;
-    }
-    if (is_array($decoded) && ($decoded["success"] ?? false)) {
-        echo json_encode(["success" => true, "reply" => $decoded["reply"] ?? ""]);
-    } else {
-        $providerCode = (int)($decoded["code"] ?? $httpStatus);
-        if ($providerCode === 429 || $httpStatus === 429) {
-            http_response_code(429);
-        }
         echo json_encode([
             "success" => false,
-            "message" => $decoded["message"] ?? "Hirumi could not process the request.",
-            "code" => $decoded["code"] ?? ($httpStatus >= 400 ? $httpStatus : null)
+            "message" => "Hirumi's AI service returned an invalid response."
         ]);
+        exit;
     }
+
+    if (($decoded["success"] ?? false) === true && is_string($decoded["reply"] ?? null)) {
+        echo json_encode(["success" => true, "reply" => $decoded["reply"]]);
+        exit;
+    }
+
+    if ((int)($decoded["code"] ?? 0) === 429) {
+        http_response_code(429);
+        echo json_encode([
+            "success" => false,
+            "message" => "Hirumi's AI service is temporarily rate-limited. Please try again shortly.",
+            "code" => 429
+        ]);
+        exit;
+    }
+
+    error_log("Hirumi AI API returned an unsuccessful response.");
+    http_response_code(502);
+    echo json_encode([
+        "success" => false,
+        "message" => "Hirumi's AI service could not process the request.",
+        "code" => 502
+    ]);
 } catch (Throwable $e) {
     error_log("Hirumi backend request failed: " . get_class($e));
     http_response_code(500);

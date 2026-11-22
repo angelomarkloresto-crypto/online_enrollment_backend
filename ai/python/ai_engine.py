@@ -103,9 +103,13 @@ def generate_reply(user_message):
                 "code": response.status_code if response.status_code >= 400 else 502
             }
 
+        reply = data["choices"][0]["message"]["content"]
+        if not isinstance(reply, str) or not reply.strip():
+            raise ValueError("The AI provider returned an invalid response.")
+
         return {
             "success": True,
-            "reply": data["choices"][0]["message"]["content"]
+            "reply": reply
         }
     except requests.RequestException:
         return {

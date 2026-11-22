@@ -7,8 +7,9 @@ date_default_timezone_set("Asia/Manila");
 |--------------------------------------------------------------------------
 | Hirumi Configuration
 |--------------------------------------------------------------------------
-| The Python AI service URL is supplied to chat.php through
-| PYTHON_AI_API_URL. Provider credentials remain on the Python service.
+| The Python AI service URL and service token are supplied to chat.php
+| through PYTHON_AI_API_URL and PYTHON_AI_API_TOKEN. Provider credentials
+| remain on the Python service.
 */
 
 define("AI_NAME", "Hirumi");

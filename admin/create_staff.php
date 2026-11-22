@@ -29,7 +29,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $check->close();
 
     $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-    $status = 'Active';
+    $status = 'active';
 
     $stmt = $conn->prepare("INSERT INTO staff (full_name, email, password, status) VALUES (?, ?, ?, ?)");
     $stmt->bind_param("ssss", $full_name, $email, $hashed_password, $status);

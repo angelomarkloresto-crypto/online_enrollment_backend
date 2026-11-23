@@ -34,7 +34,7 @@ s.grade_level,
 
 s.section_name,
 
-st.strand_name,
+MAX(st.strand_name) AS strand_name,
 
 COUNT(t.timetable_id) AS total_schedule
 

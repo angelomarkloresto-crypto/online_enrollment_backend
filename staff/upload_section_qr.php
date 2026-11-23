@@ -111,14 +111,21 @@ try {
     $clientStatus = 500;
     $upstreamHttpStatus = null;
     $curlErrorNumber = null;
+    $storageErrorCode = null;
+    $storageErrorMessage = null;
     $exceptionMessage = $exception->getMessage();
     if ($stage === "storage_upload") {
         if ($exceptionMessage === "Supabase Storage is not configured.") {
             $clientStatus = 503;
-        } elseif (strpos($exceptionMessage, "Supabase Storage") === 0) {
+        } elseif ($exception instanceof SupabaseStorageHttpException
+            || strpos($exceptionMessage, "Supabase Storage") === 0) {
             $clientStatus = 502;
         }
-        if (preg_match('/Supabase Storage returned HTTP ([1-5][0-9]{2})\./', $exceptionMessage, $matches)) {
+        if ($exception instanceof SupabaseStorageHttpException) {
+            $upstreamHttpStatus = $exception->httpStatus;
+            $storageErrorCode = $exception->diagnosticCode;
+            $storageErrorMessage = $exception->diagnosticMessage;
+        } elseif (preg_match('/Supabase Storage returned HTTP ([1-5][0-9]{2})\./', $exceptionMessage, $matches)) {
             $upstreamHttpStatus = (int)$matches[1];
         }
         if (preg_match('/cURL error ([0-9]+)\./', $exceptionMessage, $matches)) {
@@ -129,6 +136,9 @@ try {
     $diagnostic = "Section QR update failed at " . $stage . " (" . get_class($exception);
     if ($upstreamHttpStatus !== null) {
         $diagnostic .= ", upstream HTTP " . $upstreamHttpStatus;
+    }
+    if ($storageErrorCode !== null) {
+        $diagnostic .= ", Supabase error " . $storageErrorCode . ": " . $storageErrorMessage;
     }
     if ($curlErrorNumber !== null) {
         $diagnostic .= ", cURL error " . $curlErrorNumber;

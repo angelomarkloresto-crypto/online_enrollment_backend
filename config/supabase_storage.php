@@ -8,6 +8,21 @@ const ENROLLMENT_STORAGE_BUCKETS = [
     "ocr-temp"
 ];
 
+final class SupabaseStorageHttpException extends RuntimeException
+{
+    public int $httpStatus;
+    public string $diagnosticCode;
+    public string $diagnosticMessage;
+
+    public function __construct(int $httpStatus, string $diagnosticCode, string $diagnosticMessage)
+    {
+        parent::__construct("Supabase Storage returned HTTP " . $httpStatus . ".");
+        $this->httpStatus = $httpStatus;
+        $this->diagnosticCode = $diagnosticCode;
+        $this->diagnosticMessage = $diagnosticMessage;
+    }
+}
+
 function supabase_storage_configuration(): array
 {
     $url = trim((string)getenv("SUPABASE_URL"));
@@ -62,6 +77,76 @@ function supabase_storage_reference_matches_location(
     return $parsed !== null
         && $parsed["bucket"] === $bucket
         && strpos($parsed["path"], $pathPrefix) === 0;
+}
+
+function supabase_storage_error_diagnostic(string $responseBody): array
+{
+    $payload = json_decode($responseBody, true);
+    $upstreamCodes = [];
+    $upstreamMessages = [];
+    if (is_array($payload)) {
+        if (is_string($payload["code"] ?? null)) {
+            $upstreamCodes[] = $payload["code"];
+        }
+        if (is_string($payload["error"] ?? null)) {
+            $upstreamCodes[] = $payload["error"];
+            $upstreamMessages[] = $payload["error"];
+        } elseif (is_array($payload["error"] ?? null)) {
+            if (is_string($payload["error"]["code"] ?? null)) {
+                $upstreamCodes[] = $payload["error"]["code"];
+            }
+            if (is_string($payload["error"]["message"] ?? null)) {
+                $upstreamMessages[] = $payload["error"]["message"];
+            }
+        }
+        if (is_string($payload["message"] ?? null)) {
+            $upstreamMessages[] = $payload["message"];
+        }
+    }
+
+    $allowedDiagnostics = [
+        "AccessDenied" => ["code" => "access_denied", "message" => "Storage access was denied."],
+        "BucketNotFound" => ["code" => "bucket_not_found", "message" => "The Storage bucket was not found."],
+        "DatabaseError" => ["code" => "storage_database_error", "message" => "Storage could not complete its database operation."],
+        "EntityTooLarge" => ["code" => "object_too_large", "message" => "The object exceeds the Storage size limit."],
+        "Bucket not found" => ["code" => "bucket_not_found", "message" => "The Storage bucket was not found."],
+        "InvalidJWT" => ["code" => "invalid_storage_auth", "message" => "Storage rejected the service authentication."],
+        "InvalidKey" => ["code" => "invalid_object_key", "message" => "Storage rejected the object key."],
+        "InvalidMimeType" => ["code" => "invalid_mime_type", "message" => "Storage rejected the content type."],
+        "Invalid key" => ["code" => "invalid_object_key", "message" => "Storage rejected the object key."],
+        "Invalid MIME type" => ["code" => "invalid_mime_type", "message" => "Storage rejected the content type."],
+        "InvalidRequest" => ["code" => "invalid_storage_request", "message" => "Storage rejected the request."],
+        "KeyAlreadyExists" => ["code" => "object_already_exists", "message" => "The Storage object already exists."],
+        "NoSuchBucket" => ["code" => "bucket_not_found", "message" => "The Storage bucket was not found."],
+        "ResourceAlreadyExists" => ["code" => "object_already_exists", "message" => "The Storage object already exists."],
+        "Unauthorized" => ["code" => "storage_unauthorized", "message" => "Storage rejected the service authentication."]
+    ];
+
+    foreach ($upstreamCodes as $upstreamCode) {
+        if (isset($allowedDiagnostics[$upstreamCode])) {
+            return $allowedDiagnostics[$upstreamCode];
+        }
+    }
+
+    $allowedMessagePatterns = [
+        '/\AInvalid key(?:\b|:)/i' => ["code" => "invalid_object_key", "message" => "Storage rejected the object key."],
+        '/\A(?:Bucket not found|No such bucket)\b/i' => ["code" => "bucket_not_found", "message" => "The Storage bucket was not found."],
+        '/\A(?:Invalid MIME type|Invalid content type)\b/i' => ["code" => "invalid_mime_type", "message" => "Storage rejected the content type."],
+        '/\A(?:Entity too large|Payload too large)\b/i' => ["code" => "object_too_large", "message" => "The object exceeds the Storage size limit."],
+        '/\A(?:Key already exists|Object already exists|Resource already exists)\b/i' => ["code" => "object_already_exists", "message" => "The Storage object already exists."]
+    ];
+    foreach ($upstreamMessages as $upstreamMessage) {
+        foreach ($allowedMessagePatterns as $pattern => $diagnostic) {
+            if (preg_match($pattern, $upstreamMessage) === 1) {
+                return $diagnostic;
+            }
+        }
+    }
+
+    return [
+        "code" => "unclassified_storage_error",
+        "message" => "Storage rejected the request; upstream details were not logged."
+    ];
 }
 
 function supabase_storage_request(string $method, string $bucket, string $objectPath, ?string $body = null, ?string $mime = null): array
@@ -122,7 +207,12 @@ function supabase_storage_request(string $method, string $bucket, string $object
     if (($method === "POST" && !in_array($status, [200, 201], true))
         || ($method === "GET" && $status !== 200)
         || ($method === "DELETE" && !in_array($status, [200, 204], true))) {
-        throw new RuntimeException("Supabase Storage returned HTTP " . $status . ".");
+        $diagnostic = supabase_storage_error_diagnostic($response);
+        throw new SupabaseStorageHttpException(
+            $status,
+            $diagnostic["code"],
+            $diagnostic["message"]
+        );
     }
 
     return ["status" => $status, "body" => $response];

@@ -53,7 +53,11 @@ if (($_GET["image"] ?? "") === "1") {
     $conn->close();
     try {
         $reference = (string)$section["adviser_qr"];
-        if (supabase_storage_parse_reference($reference) === null) {
+        if (!supabase_storage_reference_matches_location(
+            $reference,
+            "section-qr-codes",
+            "sections/" . $sectionId . "/"
+        )) {
             http_response_code(404);
             exit;
         }

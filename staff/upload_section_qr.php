@@ -49,15 +49,20 @@ if ($imageInfo === false || !isset($allowedTypes[$mime])) {
 }
 
 $newReference = null;
+$stage = "transaction_start";
+$transactionStarted = false;
 try {
     if (!$conn->begin_transaction()) {
         throw new RuntimeException("Could not start the QR update.");
     }
+    $transactionStarted = true;
+    $stage = "section_lookup_prepare";
     $stmt = $conn->prepare("SELECT adviser_qr FROM sections WHERE section_id = ? FOR UPDATE");
     if (!$stmt) {
         throw new RuntimeException("Could not prepare the section lookup.");
     }
     $stmt->bind_param("i", $sectionId);
+    $stage = "section_lookup";
     if (!$stmt->execute()) {
         $stmt->close();
         throw new RuntimeException("Could not load the section.");
@@ -72,8 +77,10 @@ try {
         exit;
     }
 
+    $stage = "object_path_generation";
     $objectPath = "sections/" . $sectionId . "/" . bin2hex(random_bytes(16))
         . "." . $allowedTypes[$mime];
+    $stage = "storage_upload";
     $newReference = supabase_storage_upload_file(
         "section-qr-codes",
         $objectPath,
@@ -81,6 +88,7 @@ try {
         $mime,
         5 * 1024 * 1024
     );
+    $stage = "database_reference_prepare";
     $update = $conn->prepare(
         "UPDATE sections SET adviser_qr = ?, qr_updated_at = CURRENT_TIMESTAMP WHERE section_id = ?"
     );
@@ -88,25 +96,62 @@ try {
         throw new RuntimeException("Could not prepare the QR update.");
     }
     $update->bind_param("si", $newReference, $sectionId);
+    $stage = "database_reference_update";
     if (!$update->execute() || $update->affected_rows !== 1) {
         $update->close();
         throw new RuntimeException("Could not save the QR reference.");
     }
     $update->close();
+    $stage = "database_commit";
     if (!$conn->commit()) {
         throw new RuntimeException("Could not commit the QR update.");
     }
+    $transactionStarted = false;
 } catch (Throwable $exception) {
-    $conn->rollback();
+    $clientStatus = 500;
+    $upstreamHttpStatus = null;
+    $curlErrorNumber = null;
+    $exceptionMessage = $exception->getMessage();
+    if ($stage === "storage_upload") {
+        if ($exceptionMessage === "Supabase Storage is not configured.") {
+            $clientStatus = 503;
+        } elseif (strpos($exceptionMessage, "Supabase Storage") === 0) {
+            $clientStatus = 502;
+        }
+        if (preg_match('/Supabase Storage returned HTTP ([1-5][0-9]{2})\./', $exceptionMessage, $matches)) {
+            $upstreamHttpStatus = (int)$matches[1];
+        }
+        if (preg_match('/cURL error ([0-9]+)\./', $exceptionMessage, $matches)) {
+            $curlErrorNumber = (int)$matches[1];
+        }
+    }
+
+    $diagnostic = "Section QR update failed at " . $stage . " (" . get_class($exception);
+    if ($upstreamHttpStatus !== null) {
+        $diagnostic .= ", upstream HTTP " . $upstreamHttpStatus;
+    }
+    if ($curlErrorNumber !== null) {
+        $diagnostic .= ", cURL error " . $curlErrorNumber;
+    }
+    error_log($diagnostic . ").");
+
+    if ($transactionStarted) {
+        try {
+            if (!$conn->rollback()) {
+                error_log("Section QR transaction rollback failed.");
+            }
+        } catch (Throwable $rollbackException) {
+            error_log("Section QR transaction rollback failed (" . get_class($rollbackException) . ").");
+        }
+    }
     if ($newReference !== null) {
         try {
             supabase_storage_delete($newReference);
         } catch (Throwable $cleanupException) {
-            error_log("Failed to remove an unreferenced QR image after an update failure.");
+            error_log("Section QR cleanup failed after an update failure (" . get_class($cleanupException) . ").");
         }
     }
-    error_log("Section QR update failed: " . get_class($exception));
-    http_response_code(500);
+    http_response_code($clientStatus);
     echo json_encode(["success" => false, "message" => "Could not save the section QR image."]);
     $conn->close();
     exit;

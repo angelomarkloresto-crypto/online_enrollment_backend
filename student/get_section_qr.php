@@ -51,7 +51,11 @@ $imageUrl = "student/get_section_qr.php?image=1";
 if (($_GET["image"] ?? "") === "1") {
     try {
         $reference = (string)$data["adviser_qr"];
-        if (supabase_storage_parse_reference($reference) === null) {
+        if (!supabase_storage_reference_matches_location(
+            $reference,
+            "section-qr-codes",
+            "sections/" . (int)$data["section_id"] . "/"
+        )) {
             http_response_code(404);
             exit;
         }

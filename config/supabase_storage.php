@@ -53,6 +53,17 @@ function supabase_storage_parse_reference(string $reference): ?array
     return ["bucket" => $match[1], "path" => $match[2]];
 }
 
+function supabase_storage_reference_matches_location(
+    string $reference,
+    string $bucket,
+    string $pathPrefix
+): bool {
+    $parsed = supabase_storage_parse_reference($reference);
+    return $parsed !== null
+        && $parsed["bucket"] === $bucket
+        && strpos($parsed["path"], $pathPrefix) === 0;
+}
+
 function supabase_storage_request(string $method, string $bucket, string $objectPath, ?string $body = null, ?string $mime = null): array
 {
     if (!in_array($method, ["POST", "GET", "DELETE"], true)) {
@@ -101,7 +112,9 @@ function supabase_storage_request(string $method, string $bucket, string $object
     curl_close($curl);
 
     if (!is_string($response) || $curlErrorNumber !== 0) {
-        throw new RuntimeException("Supabase Storage request failed.");
+        throw new RuntimeException(
+            "Supabase Storage request failed (cURL error " . $curlErrorNumber . ")."
+        );
     }
     if ($method === "DELETE" && $status === 404) {
         return ["status" => $status, "body" => ""];

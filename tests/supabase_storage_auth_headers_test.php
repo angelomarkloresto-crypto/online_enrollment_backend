@@ -9,6 +9,34 @@ function assert_storage_auth_headers(bool $condition, string $message): void
     }
 }
 
+function with_storage_environment(array $values, callable $callback): void
+{
+    $originalValues = [];
+    foreach ($values as $name => $value) {
+        $originalValues[$name] = getenv($name);
+    }
+
+    try {
+        foreach ($values as $name => $value) {
+            $updated = $value === null
+                ? putenv($name)
+                : putenv($name . "=" . $value);
+            if (!$updated) {
+                throw new RuntimeException("Could not prepare Storage configuration test.");
+            }
+        }
+        $callback();
+    } finally {
+        foreach ($originalValues as $name => $value) {
+            if ($value === false) {
+                putenv($name);
+            } else {
+                putenv($name . "=" . $value);
+            }
+        }
+    }
+}
+
 $legacyFallbackKey = "eyJfallback-test.jwt";
 assert_storage_auth_headers(
     supabase_storage_select_api_key("sb_secret_primary-test", $legacyFallbackKey)
@@ -22,6 +50,51 @@ assert_storage_auth_headers(
 assert_storage_auth_headers(
     supabase_storage_select_api_key("  ", $legacyFallbackKey) === $legacyFallbackKey,
     "The legacy service-role key must be used when the primary key is empty."
+);
+
+with_storage_environment(
+    [
+        "SUPABASE_URL" => "https://storage-config-test.supabase.co",
+        "SUPABASE_SECRET_KEY" => "sb_secret_primary-test",
+        "SUPABASE_SERVICE_ROLE_KEY" => $legacyFallbackKey
+    ],
+    function (): void {
+        $configuration = supabase_storage_configuration();
+        assert_storage_auth_headers(
+            $configuration["auth_headers"] === ["apikey: sb_secret_primary-test"],
+            "Storage configuration must read SUPABASE_SECRET_KEY before the legacy variable."
+        );
+    }
+);
+with_storage_environment(
+    [
+        "SUPABASE_URL" => "https://storage-config-test.supabase.co",
+        "SUPABASE_SECRET_KEY" => null,
+        "SUPABASE_SERVICE_ROLE_KEY" => $legacyFallbackKey
+    ],
+    function () use ($legacyFallbackKey): void {
+        $configuration = supabase_storage_configuration();
+        assert_storage_auth_headers(
+            in_array("Authorization: Bearer " . $legacyFallbackKey, $configuration["auth_headers"], true)
+                && in_array("apikey: " . $legacyFallbackKey, $configuration["auth_headers"], true),
+            "Storage configuration must fall back to the legacy service-role variable."
+        );
+    }
+);
+
+$missingKeyCategory = null;
+try {
+    supabase_storage_select_api_key(null, " ");
+} catch (SupabaseStorageConfigurationException $exception) {
+    $missingKeyCategory = $exception->diagnosticCode;
+    assert_storage_auth_headers(
+        $exception->getMessage() === "Supabase Storage is not configured.",
+        "Missing key failures must retain a generic exception message."
+    );
+}
+assert_storage_auth_headers(
+    $missingKeyCategory === "missing_api_key",
+    "Missing credentials must have a safe diagnostic category."
 );
 
 $legacyKey = "eyJtest-only.jwt";
@@ -46,8 +119,9 @@ $unsupportedKey = "unsupported-test-key";
 $unsupportedFormatRejected = false;
 try {
     supabase_storage_auth_headers($unsupportedKey);
-} catch (RuntimeException $exception) {
-    $unsupportedFormatRejected = $exception->getMessage() === "Supabase Storage is not configured."
+} catch (SupabaseStorageConfigurationException $exception) {
+    $unsupportedFormatRejected = $exception->diagnosticCode === "unsupported_key_format"
+        && $exception->getMessage() === "Supabase Storage is not configured."
         && strpos($exception->getMessage(), $unsupportedKey) === false;
 }
 assert_storage_auth_headers(

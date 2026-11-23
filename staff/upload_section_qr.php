@@ -114,11 +114,22 @@ try {
     $storageErrorCode = null;
     $storageErrorMessage = null;
     $exceptionMessage = $exception->getMessage();
+    $failureCategory = "unexpected_failure";
     if ($stage === "storage_upload") {
-        if ($exceptionMessage === "Supabase Storage is not configured.") {
+        $failureCategory = "unexpected_storage_failure";
+        if ($exception instanceof SupabaseStorageConfigurationException) {
+            $failureCategory = $exception->diagnosticCode;
             $clientStatus = 503;
-        } elseif ($exception instanceof SupabaseStorageHttpException
-            || strpos($exceptionMessage, "Supabase Storage") === 0) {
+        } elseif ($exception instanceof SupabaseStorageException) {
+            $failureCategory = $exception->diagnosticCode;
+            $clientStatus = 502;
+        } elseif ($exception instanceof SupabaseStorageHttpException) {
+            $failureCategory = "upstream_http_error";
+            $clientStatus = 502;
+        } elseif ($exception instanceof InvalidArgumentException) {
+            $failureCategory = "invalid_storage_request";
+        } elseif (strpos($exceptionMessage, "Supabase Storage") === 0) {
+            $failureCategory = "unclassified_storage_failure";
             $clientStatus = 502;
         }
         if ($exception instanceof SupabaseStorageHttpException) {
@@ -133,7 +144,8 @@ try {
         }
     }
 
-    $diagnostic = "Section QR update failed at " . $stage . " (" . get_class($exception);
+    $diagnostic = "Section QR update failed at " . $stage
+        . " (category=" . $failureCategory . ", exception=" . get_class($exception);
     if ($upstreamHttpStatus !== null) {
         $diagnostic .= ", upstream HTTP " . $upstreamHttpStatus;
     }

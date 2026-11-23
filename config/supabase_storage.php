@@ -8,6 +8,25 @@ const ENROLLMENT_STORAGE_BUCKETS = [
     "ocr-temp"
 ];
 
+class SupabaseStorageException extends RuntimeException
+{
+    public string $diagnosticCode;
+
+    public function __construct(string $diagnosticCode, string $message)
+    {
+        parent::__construct($message);
+        $this->diagnosticCode = $diagnosticCode;
+    }
+}
+
+final class SupabaseStorageConfigurationException extends SupabaseStorageException
+{
+    public function __construct(string $diagnosticCode)
+    {
+        parent::__construct($diagnosticCode, "Supabase Storage is not configured.");
+    }
+}
+
 final class SupabaseStorageHttpException extends RuntimeException
 {
     public int $httpStatus;
@@ -35,7 +54,7 @@ function supabase_storage_auth_headers(string $key): array
         return ["apikey: " . $key];
     }
 
-    throw new RuntimeException("Supabase Storage is not configured.");
+    throw new SupabaseStorageConfigurationException("unsupported_key_format");
 }
 
 function supabase_storage_select_api_key(?string $secretKey, ?string $serviceRoleKey): string
@@ -50,7 +69,7 @@ function supabase_storage_select_api_key(?string $secretKey, ?string $serviceRol
         return $serviceRoleKey;
     }
 
-    throw new RuntimeException("Supabase Storage is not configured.");
+    throw new SupabaseStorageConfigurationException("missing_api_key");
 }
 
 function supabase_storage_configuration(): array
@@ -63,12 +82,17 @@ function supabase_storage_configuration(): array
         $serviceRoleKey === false ? null : $serviceRoleKey
     );
     $parts = parse_url($url);
-    if ($url === "" || !is_array($parts)
+    if ($url === "") {
+        throw new SupabaseStorageConfigurationException("missing_project_url");
+    }
+    if (!is_array($parts)
         || strtolower((string)($parts["scheme"] ?? "")) !== "https"
         || empty($parts["host"]) || isset($parts["user"]) || isset($parts["pass"])
-        || isset($parts["query"]) || isset($parts["fragment"])
-        || !function_exists("curl_init")) {
-        throw new RuntimeException("Supabase Storage is not configured.");
+        || isset($parts["query"]) || isset($parts["fragment"])) {
+        throw new SupabaseStorageConfigurationException("invalid_project_url");
+    }
+    if (!function_exists("curl_init")) {
+        throw new SupabaseStorageConfigurationException("curl_extension_unavailable");
     }
 
     return [
@@ -210,7 +234,10 @@ function supabase_storage_request(string $method, string $bucket, string $object
 
     $curl = curl_init($url);
     if ($curl === false) {
-        throw new RuntimeException("Supabase Storage request could not be initialized.");
+        throw new SupabaseStorageException(
+            "curl_initialization_failed",
+            "Supabase Storage request could not be initialized."
+        );
     }
     $options = [
         CURLOPT_CUSTOMREQUEST => $method,
@@ -224,14 +251,21 @@ function supabase_storage_request(string $method, string $bucket, string $object
     if ($method === "POST" || $method === "DELETE") {
         $options[CURLOPT_POSTFIELDS] = $body;
     }
-    curl_setopt_array($curl, $options);
+    if (!curl_setopt_array($curl, $options)) {
+        curl_close($curl);
+        throw new SupabaseStorageException(
+            "curl_configuration_failed",
+            "Supabase Storage request could not be configured."
+        );
+    }
     $response = curl_exec($curl);
     $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
     $curlErrorNumber = curl_errno($curl);
     curl_close($curl);
 
     if (!is_string($response) || $curlErrorNumber !== 0) {
-        throw new RuntimeException(
+        throw new SupabaseStorageException(
+            "curl_transport_error",
             "Supabase Storage request failed (cURL error " . $curlErrorNumber . ")."
         );
     }
@@ -255,15 +289,15 @@ function supabase_storage_request(string $method, string $bucket, string $object
 function supabase_storage_upload_file(string $bucket, string $objectPath, string $filePath, string $mime, int $maxBytes): string
 {
     if (!is_file($filePath) || !is_readable($filePath)) {
-        throw new RuntimeException("Upload source file is unavailable.");
+        throw new SupabaseStorageException("upload_source_unavailable", "Upload source file is unavailable.");
     }
     $size = filesize($filePath);
     if ($size === false || $size < 1 || $size > $maxBytes) {
-        throw new RuntimeException("Upload source file has an invalid size.");
+        throw new SupabaseStorageException("upload_source_invalid_size", "Upload source file has an invalid size.");
     }
     $body = file_get_contents($filePath);
     if (!is_string($body)) {
-        throw new RuntimeException("Upload source file could not be read.");
+        throw new SupabaseStorageException("upload_source_read_failed", "Upload source file could not be read.");
     }
 
     supabase_storage_request("POST", $bucket, $objectPath, $body, $mime);

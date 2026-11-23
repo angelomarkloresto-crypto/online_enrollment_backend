@@ -23,12 +23,47 @@ final class SupabaseStorageHttpException extends RuntimeException
     }
 }
 
+function supabase_storage_auth_headers(string $key): array
+{
+    if (strncmp($key, "eyJ", 3) === 0) {
+        return [
+            "Authorization: Bearer " . $key,
+            "apikey: " . $key
+        ];
+    }
+    if (strncmp($key, "sb_secret_", 10) === 0) {
+        return ["apikey: " . $key];
+    }
+
+    throw new RuntimeException("Supabase Storage is not configured.");
+}
+
+function supabase_storage_select_api_key(?string $secretKey, ?string $serviceRoleKey): string
+{
+    $secretKey = trim($secretKey ?? "");
+    if ($secretKey !== "") {
+        return $secretKey;
+    }
+
+    $serviceRoleKey = trim($serviceRoleKey ?? "");
+    if ($serviceRoleKey !== "") {
+        return $serviceRoleKey;
+    }
+
+    throw new RuntimeException("Supabase Storage is not configured.");
+}
+
 function supabase_storage_configuration(): array
 {
     $url = trim((string)getenv("SUPABASE_URL"));
-    $key = trim((string)getenv("SUPABASE_SERVICE_ROLE_KEY"));
+    $secretKey = getenv("SUPABASE_SECRET_KEY");
+    $serviceRoleKey = getenv("SUPABASE_SERVICE_ROLE_KEY");
+    $key = supabase_storage_select_api_key(
+        $secretKey === false ? null : $secretKey,
+        $serviceRoleKey === false ? null : $serviceRoleKey
+    );
     $parts = parse_url($url);
-    if ($url === "" || $key === "" || !is_array($parts)
+    if ($url === "" || !is_array($parts)
         || strtolower((string)($parts["scheme"] ?? "")) !== "https"
         || empty($parts["host"]) || isset($parts["user"]) || isset($parts["pass"])
         || isset($parts["query"]) || isset($parts["fragment"])
@@ -36,7 +71,10 @@ function supabase_storage_configuration(): array
         throw new RuntimeException("Supabase Storage is not configured.");
     }
 
-    return ["url" => rtrim($url, "/"), "key" => $key];
+    return [
+        "url" => rtrim($url, "/"),
+        "auth_headers" => supabase_storage_auth_headers($key)
+    ];
 }
 
 function supabase_storage_reference(string $bucket, string $objectPath): string
@@ -161,11 +199,7 @@ function supabase_storage_request(string $method, string $bucket, string $object
     $bucketUrl = $configuration["url"] . "/storage/v1/object/"
         . rawurlencode($parsed["bucket"]);
     $url = $method === "DELETE" ? $bucketUrl : $bucketUrl . "/" . $encodedPath;
-    $headers = [
-        "Authorization: Bearer " . $configuration["key"],
-        "apikey: " . $configuration["key"],
-        "Accept: */*"
-    ];
+    $headers = array_merge($configuration["auth_headers"], ["Accept: */*"]);
     if ($method === "POST") {
         $headers[] = "Content-Type: " . ($mime ?: "application/octet-stream");
         $headers[] = "x-upsert: false";

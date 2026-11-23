@@ -1,9 +1,18 @@
 <?php
+ini_set("display_errors", "0");
+ini_set("display_startup_errors", "0");
+
 include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/on_site_helpers.php";
 
 header("Content-Type: application/json");
+set_exception_handler(static function (Throwable $exception): void {
+    error_log("get_sections: unhandled exception (" . get_class($exception) . ").");
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Could not load section data."]);
+    exit;
+});
 on_site_require_staff($conn);
 
 if ($_SERVER["REQUEST_METHOD"] !== "GET") {
@@ -151,9 +160,25 @@ while ($row = $result->fetch_assoc()) {
         exit;
     }
     $settingResult = $settingsStmt->get_result();
-    if ($settingResult->num_rows === 1) {
+    if ($settingResult->num_rows > 0) {
         $setting = $settingResult->fetch_assoc();
         $settingResult->free();
+        if (!is_array($setting)
+            || !array_key_exists("setting_id", $setting)
+            || !array_key_exists("total_subjects", $setting)
+            || !array_key_exists("class_start", $setting)
+            || !array_key_exists("class_end", $setting)) {
+            error_log("get_sections: timetable settings query returned an invalid row.");
+            $result->free();
+            $sectionStmt->close();
+            $settingsStmt->close();
+            $subjectsStmt->close();
+            $timetableStmt->close();
+            http_response_code(500);
+            echo json_encode(["success" => false, "message" => "Could not load section timetable details."]);
+            $conn->close();
+            exit;
+        }
         $settingId = (int)$setting["setting_id"];
         $row["total_subjects"] = (int)$setting["total_subjects"];
         $setting["school_start_time"] = $setting["class_start"];

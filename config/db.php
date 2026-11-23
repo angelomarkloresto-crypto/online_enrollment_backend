@@ -46,6 +46,11 @@ final class EnrollmentPdoStatement extends PDOStatement
 
     public function execute(?array $params = null): bool
     {
+        $this->fetchedRowCount = 0;
+        $this->bufferedRows = null;
+        $this->bufferedRowIndex = 0;
+        $this->resultRowCount = null;
+
         try {
             if ($params !== null) {
                 $this->bindValueParameters($params);

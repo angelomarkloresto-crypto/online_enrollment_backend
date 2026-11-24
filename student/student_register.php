@@ -67,7 +67,7 @@ $check = $conn->prepare(
      FROM students
      WHERE lrn_lookup = ?
         OR cellphone_lookup = ?
-        OR (? IS NOT NULL AND email_lookup = ?)
+        OR (CAST(? AS BYTEA) IS NOT NULL AND email_lookup = ?)
      LIMIT 1"
 );
 if (!$check) {

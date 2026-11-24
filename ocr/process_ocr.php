@@ -4,9 +4,9 @@ set_time_limit(1260);
 // File: ocr/process_ocr.php
 
 include_once __DIR__ . "/../config/cors.php";
-require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../config/student_data_protection.php";
 require_once __DIR__ . "/../config/supabase_storage.php";
+require_once __DIR__ . "/../config/ocr_upload.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -426,8 +426,7 @@ function extractGcashReceiptData($text)
 }
 
 // Accept JSON or regular POST data.
-$studentId = require_student_id_session($conn);
-$conn->close();
+student_start_session();
 $input = json_decode(file_get_contents("php://input"), true);
 
 $filename = null;
@@ -439,19 +438,20 @@ if (is_array($input) && isset($input["filename"])) {
 }
 
 if (!is_string($filename) || trim($filename) === "") {
+    http_response_code(400);
     respond(false, "Filename is required.");
 }
 
-$filename = basename($filename);
-if (!preg_match('/\Areport_[a-f0-9]{32}\.(jpg|png)\z/i', $filename)) {
+$normalizedFilename = ocr_normalize_report_card_filename($filename);
+if ($normalizedFilename === null) {
+    http_response_code(400);
     respond(false, "Invalid filename.");
 }
+$filename = $normalizedFilename;
 
-$upload = $_SESSION["ocr_uploads"][$filename] ?? null;
-if (!is_array($upload)
-    || (int)($upload["student_id"] ?? 0) !== $studentId
-    || (int)($upload["created_at"] ?? 0) < time() - 1800
-    || !is_string($upload["reference"] ?? null)) {
+$upload = ocr_get_session_upload($filename);
+if ($upload === null) {
+    http_response_code(404);
     respond(false, "Uploaded image was not found or has expired.");
 }
 session_write_close();
@@ -554,12 +554,7 @@ if (
     !is_file($optimizedImagePath) ||
     filesize($optimizedImagePath) === 0
 ) {
-    error_log(
-        "PaddleOCR image preparation failed. Exit code: "
-        . $optimizerExitCode . ". Output: "
-        . trim((string) $optimizerOutput) . ". Error: "
-        . trim((string) $optimizerError)
-    );
+    error_log("PaddleOCR image preparation failed. Exit code: " . $optimizerExitCode . ".");
 
     respond(false, "Could not prepare the image for OCR.");
 }
@@ -618,10 +613,7 @@ fclose($pipes[2]);
 $exitCode = proc_close($process);
 
 if (!is_string($stdout) || trim($stdout) === "") {
-    error_log(
-        "PaddleOCR returned no output. Exit code: "
-        . $exitCode . ". Error: " . trim((string) $stderr)
-    );
+    error_log("PaddleOCR returned no output. Exit code: " . $exitCode . ".");
 
     respond(false, "OCR returned no output. Check the PHP error log.");
 }
@@ -634,11 +626,7 @@ if (
     !is_array($result) ||
     ($result["success"] ?? false) !== true
 ) {
-    error_log(
-        "PaddleOCR failed. Exit code: " . $exitCode
-        . ". Output: " . trim($stdout)
-        . ". Error: " . trim((string) $stderr)
-    );
+    error_log("PaddleOCR failed. Exit code: " . $exitCode . ".");
 
     respond(false, "PaddleOCR execution failed. Check the PHP error log.");
 }

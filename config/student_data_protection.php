@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . "/student_phone.php";
+require_once __DIR__ . "/ocr_upload.php";
 
 function student_data_keys(): array
 {
@@ -272,10 +273,15 @@ function student_start_session(): void
 function student_login_session(array $student): void
 {
     student_start_session();
+    $studentId = (int)$student["student_id"];
+    $pendingOcrUploads = ocr_pending_uploads_for_student_login($studentId);
     $_SESSION = [];
     session_regenerate_id(true);
-    $_SESSION["student_id"] = (int)$student["student_id"];
+    $_SESSION["student_id"] = $studentId;
     $_SESSION["must_change_password"] = (int)$student["must_change_password"];
+    if ($pendingOcrUploads !== []) {
+        $_SESSION["ocr_uploads"] = $pendingOcrUploads;
+    }
 }
 
 function require_student_session(EnrollmentPdoConnection $conn, bool $allowPasswordChange = false): array

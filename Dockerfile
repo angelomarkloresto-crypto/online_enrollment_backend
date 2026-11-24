@@ -27,7 +27,10 @@ COPY . /var/www/html
 
 RUN cd /var/www/html/ocr \
     && npm ci --omit=dev \
-    && test -f /var/www/html/ocr/run_ocr.mjs
+    && test -f /var/www/html/ocr/run_ocr.mjs \
+    && test -f /var/www/html/ocr/paddleocr_connectivity.php \
+    && test -f /var/www/html/ocr/paddleocr_connectivity_probe.mjs \
+    && test -f /var/www/html/config/paddleocr_connectivity.php
 
 ENV APP_ENV=production \
     PORT=10000 \

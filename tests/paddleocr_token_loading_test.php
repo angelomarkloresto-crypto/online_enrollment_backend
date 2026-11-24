@@ -107,7 +107,7 @@ try {
             && strpos($ocrRunner, "process.env.PADDLEOCR_ACCESS_TOKEN") !== false
             && strpos($ocrRunner, 'model: "PaddleOCR-VL-1.6"') !== false
             && strpos($ocrRunner, "pages,") !== false
-            && strpos($ocrRunner, 'text: pages.map') !== false
+            && strpos($ocrRunner, 'pages.map((page) => page.text)') !== false
             && strpos($ocrRunner, "error.message") === false
             && is_string($ocrEndpoint)
             && strpos($ocrEndpoint, '"PaddleOCR API token is missing."') !== false,

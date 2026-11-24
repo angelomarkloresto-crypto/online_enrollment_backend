@@ -8,6 +8,7 @@ require_once __DIR__ . "/../config/student_data_protection.php";
 require_once __DIR__ . "/../config/supabase_storage.php";
 require_once __DIR__ . "/../config/ocr_upload.php";
 require_once __DIR__ . "/../config/paddleocr.php";
+require_once __DIR__ . "/../config/paddleocr_process.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -582,54 +583,61 @@ $command = [
     $ocrImagePath
 ];
 
-$descriptors = [
-    0 => ["pipe", "r"],
-    1 => ["pipe", "w"],
-    2 => ["pipe", "w"]
-];
-
-$process = proc_open(
+$requestId = bin2hex(random_bytes(8));
+$execution = paddleocr_execute_node_process(
     $command,
-    $descriptors,
-    $pipes,
+    $environment,
     dirname($scriptPath),
-    $environment
+    960
 );
 
-if (!is_resource($process)) {
-    respond(false, "Could not start the Node.js OCR process.");
+$evaluation = paddleocr_evaluate_node_process($execution);
+if (!$evaluation["success"]) {
+    $category = $evaluation["category"];
+    if (($execution["timed_out"] ?? false) === true) {
+        $stage = "process_timeout";
+    } elseif (($execution["started"] ?? false) !== true
+        || $category === "process_start_failed") {
+        $stage = "process_start";
+    } elseif (in_array($category, [
+        "stderr_capture_failed",
+        "stdout_read_failed",
+        "stdout_too_large",
+        "process_status_failed",
+        "process_io_failed"
+    ], true)) {
+        $stage = "process_capture";
+    } elseif (in_array($category, ["upstream_api_error", "upstream_timeout"], true)) {
+        $stage = "upstream_request";
+    } elseif ($category === "sdk_initialization_failed") {
+        $stage = "sdk_initialization";
+    } else {
+        $stage = "result_validation";
+    }
+    $exitCode = $execution["exit_code"] ?? null;
+    $exitCodeLabel = is_int($exitCode) ? (string)$exitCode : "unknown";
+    $stdoutBytes = is_int($execution["stdout_bytes"] ?? null)
+        ? $execution["stdout_bytes"]
+        : 0;
+    error_log(
+        "PaddleOCR failure request_id=" . $requestId
+        . " stage=" . $stage
+        . " exit_code=" . $exitCodeLabel
+        . " stdout_bytes=" . $stdoutBytes
+        . " category=" . $category
+    );
+    http_response_code(
+        in_array($category, ["process_timeout", "upstream_timeout"], true)
+            ? 504
+            : 502
+    );
+    respond(
+        false,
+        paddleocr_public_error_message($category),
+        ["request_id" => $requestId]
+    );
 }
-
-// Node.js does not need input through stdin.
-fclose($pipes[0]);
-
-// Read stdout and stderr separately.
-$stdout = stream_get_contents($pipes[1]);
-fclose($pipes[1]);
-
-$stderr = stream_get_contents($pipes[2]);
-fclose($pipes[2]);
-
-$exitCode = proc_close($process);
-
-if (!is_string($stdout) || trim($stdout) === "") {
-    error_log("PaddleOCR returned no output. Exit code: " . $exitCode . ".");
-
-    respond(false, "OCR returned no output. Check the PHP error log.");
-}
-
-// The Node.js bridge should return JSON on stdout.
-$result = json_decode(trim($stdout), true);
-
-if (
-    $exitCode !== 0 ||
-    !is_array($result) ||
-    ($result["success"] ?? false) !== true
-) {
-    error_log("PaddleOCR failed. Exit code: " . $exitCode . ".");
-
-    respond(false, "PaddleOCR execution failed. Check the PHP error log.");
-}
+$result = $evaluation["payload"];
 
 // Return the extracted OCR text to the frontend.
 

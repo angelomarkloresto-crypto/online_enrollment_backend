@@ -1,0 +1,338 @@
+<?php
+
+function paddleocr_safe_error_category(mixed $category): ?string
+{
+    $allowedCategories = [
+        "empty_stdout",
+        "invalid_json",
+        "invalid_ocr_result",
+        "ocr_execution_failed",
+        "process_exit_nonzero",
+        "process_io_failed",
+        "process_start_failed",
+        "process_status_failed",
+        "process_timeout",
+        "runner_output_failed",
+        "sdk_close_failed",
+        "sdk_initialization_failed",
+        "stderr_capture_failed",
+        "stdout_read_failed",
+        "stdout_too_large",
+        "token_missing",
+        "upstream_api_error",
+        "upstream_timeout"
+    ];
+
+    return is_string($category) && in_array($category, $allowedCategories, true)
+        ? $category
+        : null;
+}
+
+function paddleocr_child_stderr_category(string $stderrPath): ?string
+{
+    $stream = @fopen($stderrPath, "rb");
+    if ($stream === false) {
+        return null;
+    }
+
+    $diagnostic = fread($stream, 8192);
+    fclose($stream);
+    if (!is_string($diagnostic)
+        || !preg_match('/^PADDLEOCR_DIAG:([a-z0-9_]+)$/m', $diagnostic, $matches)) {
+        return null;
+    }
+
+    return paddleocr_safe_error_category($matches[1]);
+}
+
+function paddleocr_stop_child_process($process, ?int &$exitCode): void
+{
+    @proc_terminate($process);
+    $terminationDeadline = microtime(true) + 1.0;
+
+    do {
+        $status = @proc_get_status($process);
+        if (!is_array($status)) {
+            break;
+        }
+        if (!$status["running"]) {
+            paddleocr_capture_child_exit_code($status, $exitCode);
+            return;
+        }
+        usleep(10000);
+    } while (microtime(true) < $terminationDeadline);
+
+    @proc_terminate($process, 9);
+}
+
+function paddleocr_capture_child_exit_code(array $status, ?int &$exitCode): void
+{
+    if (is_int($status["exitcode"] ?? null) && $status["exitcode"] >= 0) {
+        $exitCode = $status["exitcode"];
+    } elseif (($status["signaled"] ?? false) === true
+        && is_int($status["termsig"] ?? null)
+        && $status["termsig"] > 0) {
+        $exitCode = 128 + $status["termsig"];
+    }
+}
+
+function paddleocr_execute_node_process(
+    array $command,
+    array $environment,
+    string $workingDirectory,
+    int $timeoutSeconds = 960
+): array {
+    $stdoutPath = tempnam(sys_get_temp_dir(), "paddleocr-stdout-");
+    if ($stdoutPath === false) {
+        return [
+            "started" => false,
+            "timed_out" => false,
+            "exit_code" => null,
+            "stdout" => "",
+            "stdout_bytes" => 0,
+            "stderr_category" => null,
+            "failure_category" => "stdout_read_failed"
+        ];
+    }
+
+    $stderrPath = tempnam(sys_get_temp_dir(), "paddleocr-stderr-");
+    if ($stderrPath === false) {
+        unlink($stdoutPath);
+        return [
+            "started" => false,
+            "timed_out" => false,
+            "exit_code" => null,
+            "stdout" => "",
+            "stdout_bytes" => 0,
+            "stderr_category" => null,
+            "failure_category" => "stderr_capture_failed"
+        ];
+    }
+
+    $descriptors = [
+        0 => ["pipe", "r"],
+        1 => ["file", $stdoutPath, "w"],
+        2 => ["file", $stderrPath, "w"]
+    ];
+    try {
+        $process = @proc_open(
+            $command,
+            $descriptors,
+            $pipes,
+            $workingDirectory,
+            $environment
+        );
+    } catch (Throwable $exception) {
+        $process = false;
+    }
+    if (!is_resource($process)) {
+        $stderrCategory = paddleocr_child_stderr_category($stderrPath);
+        unlink($stdoutPath);
+        unlink($stderrPath);
+        return [
+            "started" => false,
+            "timed_out" => false,
+            "exit_code" => null,
+            "stdout" => "",
+            "stdout_bytes" => 0,
+            "stderr_category" => $stderrCategory,
+            "failure_category" => "process_start_failed"
+        ];
+    }
+
+    $observedExitCode = null;
+    $timedOut = false;
+    $failureCategory = null;
+    $stdoutLimit = 8 * 1024 * 1024;
+    $deadline = microtime(true) + max(1, $timeoutSeconds);
+
+    try {
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+        while (true) {
+            $status = @proc_get_status($process);
+            if (!is_array($status)) {
+                $failureCategory = "process_status_failed";
+                paddleocr_stop_child_process($process, $observedExitCode);
+                break;
+            }
+            if (!$status["running"]) {
+                paddleocr_capture_child_exit_code($status, $observedExitCode);
+                break;
+            }
+
+            clearstatcache(true, $stdoutPath);
+            $currentOutputSize = @filesize($stdoutPath);
+            if (!is_int($currentOutputSize)) {
+                $failureCategory = "stdout_read_failed";
+                paddleocr_stop_child_process($process, $observedExitCode);
+                break;
+            }
+            if ($currentOutputSize > $stdoutLimit) {
+                $failureCategory = "stdout_too_large";
+                paddleocr_stop_child_process($process, $observedExitCode);
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                paddleocr_stop_child_process($process, $observedExitCode);
+                break;
+            }
+
+            usleep(10000);
+        }
+    } catch (Throwable $exception) {
+        $failureCategory = "process_io_failed";
+        paddleocr_stop_child_process($process, $observedExitCode);
+    } finally {
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+
+        $status = @proc_get_status($process);
+        if (is_array($status) && $status["running"]) {
+            paddleocr_stop_child_process($process, $observedExitCode);
+        } elseif (is_array($status)
+            && !$status["running"]) {
+            paddleocr_capture_child_exit_code($status, $observedExitCode);
+        }
+
+        $closedExitCode = @proc_close($process);
+        if (($observedExitCode === null || $observedExitCode < 0)
+            && is_int($closedExitCode)) {
+            $observedExitCode = $closedExitCode;
+        }
+    }
+
+    clearstatcache(true, $stdoutPath);
+    $stdoutBytes = @filesize($stdoutPath);
+    if (!is_int($stdoutBytes)) {
+        $stdoutBytes = 0;
+        $failureCategory ??= "stdout_read_failed";
+    }
+    $stdout = "";
+    if ($stdoutBytes <= $stdoutLimit) {
+        $capturedOutput = @file_get_contents($stdoutPath);
+        if (is_string($capturedOutput)) {
+            $stdout = $capturedOutput;
+        } else {
+            $failureCategory ??= "stdout_read_failed";
+        }
+    } else {
+        $failureCategory ??= "stdout_too_large";
+    }
+
+    $stderrCategory = paddleocr_child_stderr_category($stderrPath);
+    unlink($stdoutPath);
+    unlink($stderrPath);
+
+    return [
+        "started" => true,
+        "timed_out" => $timedOut,
+        "exit_code" => $observedExitCode,
+        "stdout" => $stdout,
+        "stdout_bytes" => $stdoutBytes,
+        "stderr_category" => $stderrCategory,
+        "failure_category" => $failureCategory
+    ];
+}
+
+function paddleocr_evaluate_node_process(array $execution): array
+{
+    $failureCategory = paddleocr_safe_error_category(
+        $execution["failure_category"] ?? null
+    );
+    if ($failureCategory !== null) {
+        return ["success" => false, "category" => $failureCategory];
+    }
+    if (($execution["started"] ?? false) !== true) {
+        return ["success" => false, "category" => "process_start_failed"];
+    }
+    if (($execution["timed_out"] ?? false) === true) {
+        return ["success" => false, "category" => "process_timeout"];
+    }
+
+    $stdout = $execution["stdout"] ?? null;
+    if (!is_string($stdout) || trim($stdout) === "") {
+        $stderrCategory = paddleocr_safe_error_category(
+            $execution["stderr_category"] ?? null
+        );
+        if ($stderrCategory !== null) {
+            return ["success" => false, "category" => $stderrCategory];
+        }
+        if (is_int($execution["exit_code"] ?? null)
+            && $execution["exit_code"] !== 0) {
+            return ["success" => false, "category" => "process_start_failed"];
+        }
+        return [
+            "success" => false,
+            "category" => "empty_stdout"
+        ];
+    }
+
+    $payload = json_decode(trim($stdout), true);
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($payload)) {
+        return ["success" => false, "category" => "invalid_json"];
+    }
+
+    $payloadCategory = paddleocr_safe_error_category(
+        $payload["error_category"] ?? null
+    );
+    $stderrCategory = paddleocr_safe_error_category(
+        $execution["stderr_category"] ?? null
+    );
+    $exitCode = $execution["exit_code"] ?? null;
+    if (!is_int($exitCode) || $exitCode !== 0) {
+        return [
+            "success" => false,
+            "category" => $payloadCategory
+                ?? $stderrCategory
+                ?? "process_exit_nonzero"
+        ];
+    }
+    if (($payload["success"] ?? false) !== true) {
+        return [
+            "success" => false,
+            "category" => $payloadCategory
+                ?? $stderrCategory
+                ?? "ocr_execution_failed"
+        ];
+    }
+    if (!is_array($payload["pages"] ?? null)
+        || count($payload["pages"]) === 0
+        || !is_string($payload["text"] ?? null)
+        || trim($payload["text"]) === "") {
+        return ["success" => false, "category" => "invalid_ocr_result"];
+    }
+    foreach ($payload["pages"] as $page) {
+        if (!is_array($page) || !is_string($page["text"] ?? null)) {
+            return ["success" => false, "category" => "invalid_ocr_result"];
+        }
+    }
+
+    return [
+        "success" => true,
+        "category" => null,
+        "payload" => $payload
+    ];
+}
+
+function paddleocr_public_error_message(string $category): string
+{
+    switch ($category) {
+        case "process_timeout":
+        case "upstream_timeout":
+            return "OCR processing timed out. Please try again.";
+        case "upstream_api_error":
+            return "OCR service could not process the image. Please try again later.";
+        case "process_start_failed":
+            return "OCR service could not be started. Please try again later.";
+        case "empty_stdout":
+        case "invalid_json":
+        case "invalid_ocr_result":
+            return "OCR service returned an invalid result. Please try again.";
+        default:
+            return "OCR processing failed. Please try again later.";
+    }
+}

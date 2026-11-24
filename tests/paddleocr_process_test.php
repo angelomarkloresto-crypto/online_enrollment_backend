@@ -1,0 +1,152 @@
+<?php
+
+require_once __DIR__ . "/../config/paddleocr_process.php";
+require_once __DIR__ . "/../config/paddleocr.php";
+
+function assert_paddleocr_process(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$nodeExecutable = getenv("NODE_BINARY");
+if (!is_string($nodeExecutable) || trim($nodeExecutable) === "") {
+    $nodeExecutable = PHP_OS_FAMILY === "Windows" ? "node.exe" : "node";
+}
+$environment = getenv();
+assert_paddleocr_process(is_array($environment), "The inherited process environment must be available.");
+
+$runFixture = static function (string $source, int $timeout = 5) use (
+    $nodeExecutable,
+    $environment
+): array {
+    return paddleocr_execute_node_process(
+        [$nodeExecutable, "--input-type=commonjs", "-e", $source],
+        $environment,
+        __DIR__,
+        $timeout
+    );
+};
+
+$success = $runFixture(
+    'process.stdout.write(JSON.stringify({success:true,pages:[{text:"synthetic OCR output"}],text:"synthetic OCR output"}));'
+);
+$successResult = paddleocr_evaluate_node_process($success);
+assert_paddleocr_process(
+    $successResult["success"] === true
+        && $successResult["payload"]["text"] === "synthetic OCR output"
+        && $success["stdout_bytes"] === strlen($success["stdout"])
+        && json_decode(trim($success["stdout"]), true)["success"] === true,
+    "Valid Node JSON must be captured and accepted."
+);
+
+$largeStderr = $runFixture(
+    'process.stderr.write("x".repeat(131072));process.stdout.write(JSON.stringify({success:true,pages:[{text:"text"}],text:"text"}));'
+);
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($largeStderr)["success"] === true,
+    "Large stderr output must not block capture of stdout."
+);
+
+$empty = $runFixture('process.stderr.write("non-structured diagnostic\n");');
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($empty)["category"] === "empty_stdout",
+    "Empty stdout must be classified as failure."
+);
+
+$invalidJson = $runFixture('process.stdout.write("not-json");');
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($invalidJson)["category"] === "invalid_json",
+    "Non-JSON stdout must be rejected."
+);
+
+$nonzeroExit = $runFixture(
+    'process.stdout.write(JSON.stringify({success:true,pages:[{text:"text"}],text:"text"}));process.exitCode=7;'
+);
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($nonzeroExit)["category"] === "process_exit_nonzero"
+        && $nonzeroExit["exit_code"] === 7,
+    "A non-zero child exit must not be reported as OCR success."
+);
+
+$startupFailure = paddleocr_execute_node_process(
+    ["paddleocr-missing-node-runtime-" . bin2hex(random_bytes(6)) . ".exe"],
+    $environment,
+    __DIR__,
+    2
+);
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($startupFailure)["category"] === "process_start_failed",
+    "A missing Node executable must be classified as startup failure."
+);
+
+$timeout = $runFixture("setTimeout(() => {}, 10000);", 1);
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($timeout)["category"] === "process_timeout",
+    "A child exceeding the timeout must be terminated and rejected."
+);
+
+$rawMarker = "fixture-sensitive-error-marker";
+$apiFailure = $runFixture(
+    'process.stderr.write("PADDLEOCR_DIAG:upstream_api_error\n' . $rawMarker
+    . '\n");process.stdout.write(JSON.stringify({success:false,message:"PaddleOCR request failed.",error_category:"upstream_api_error"}));process.exitCode=1;'
+);
+$apiFailureResult = paddleocr_evaluate_node_process($apiFailure);
+assert_paddleocr_process(
+    $apiFailureResult["success"] === false
+        && $apiFailureResult["category"] === "upstream_api_error"
+        && strpos(json_encode($apiFailureResult), $rawMarker) === false
+        && $apiFailure["stderr_category"] === "upstream_api_error",
+    "API failures must retain only a safe category, not raw stderr."
+);
+
+$invalidPayload = [
+    "started" => true,
+    "timed_out" => false,
+    "exit_code" => 0,
+    "stdout" => '{"success":true}',
+    "stdout_bytes" => 15,
+    "stderr_category" => null,
+    "failure_category" => null
+];
+assert_paddleocr_process(
+    paddleocr_evaluate_node_process($invalidPayload)["category"] === "invalid_ocr_result",
+    "A JSON success flag without the required OCR output fields must be rejected."
+);
+
+$tokenEnvironment = paddleocr_child_process_environment(
+    $environment,
+    "fixture-child-token"
+);
+$tokenEnvironment["PADDLEOCR_TEST_EXPECTED"] = "fixture-child-token";
+$tokenScript = 'process.exit(process.env.PADDLEOCR_ACCESS_TOKEN === process.env.PADDLEOCR_TEST_EXPECTED ? 0 : 1);';
+$tokenCommand = [$nodeExecutable, "--input-type=commonjs", "-e", $tokenScript];
+assert_paddleocr_process(
+    !in_array("fixture-child-token", $tokenCommand, true)
+        && strpos(implode(" ", $tokenCommand), "fixture-child-token") === false
+        && $tokenEnvironment["PADDLEOCR_ACCESS_TOKEN"] === "fixture-child-token",
+    "The token must be present in the child environment and absent from command arguments."
+);
+
+$runnerEnvironment = $environment;
+$runnerEnvironment["PADDLEOCR_ACCESS_TOKEN"] = " \t ";
+$runnerExecution = paddleocr_execute_node_process(
+    [$nodeExecutable, __DIR__ . "/../ocr/run_ocr.mjs", "synthetic-image.jpg"],
+    $runnerEnvironment,
+    dirname(__DIR__),
+    5
+);
+$runnerEvaluation = paddleocr_evaluate_node_process($runnerExecution);
+$runnerPayload = json_decode(trim($runnerExecution["stdout"]), true);
+assert_paddleocr_process(
+    $runnerEvaluation["success"] === false
+        && $runnerEvaluation["category"] === "token_missing"
+        && is_array($runnerPayload)
+        && ($runnerPayload["error_category"] ?? null) === "token_missing"
+        && substr_count(trim($runnerExecution["stdout"]), "\n") === 0
+        && $runnerExecution["stderr_category"] === "token_missing",
+    "The real Node runner must emit one safe JSON failure and a safe stderr category."
+);
+
+echo "PaddleOCR process tests passed." . PHP_EOL;

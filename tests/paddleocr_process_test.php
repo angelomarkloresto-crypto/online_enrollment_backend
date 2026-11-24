@@ -115,6 +115,48 @@ assert_paddleocr_process(
     "A JSON success flag without the required OCR output fields must be rejected."
 );
 
+$safeFailurePayload = [
+    "success" => false,
+    "message" => "PaddleOCR request failed.",
+    "error_category" => "authentication_error",
+    "http_status" => 403,
+    "provider_code" => 12004,
+    "network_code" => "ENOTFOUND"
+];
+$safeFailureExecution = [
+    "started" => true,
+    "timed_out" => false,
+    "exit_code" => 1,
+    "stdout" => json_encode($safeFailurePayload),
+    "stdout_bytes" => strlen(json_encode($safeFailurePayload)),
+    "stderr_category" => "authentication_error",
+    "failure_category" => null
+];
+$safeFailureEvaluation = paddleocr_evaluate_node_process($safeFailureExecution);
+assert_paddleocr_process(
+    $safeFailureEvaluation["category"] === "authentication_error"
+        && $safeFailureEvaluation["http_status"] === 403
+        && $safeFailureEvaluation["provider_code"] === 12004
+        && $safeFailureEvaluation["network_code"] === "ENOTFOUND",
+    "Only validated upstream diagnostics must pass through the PHP evaluator."
+);
+
+$unsafeFailurePayload = $safeFailurePayload;
+$unsafeFailurePayload["http_status"] = 999;
+$unsafeFailurePayload["provider_code"] = "secret-token-value";
+$unsafeFailurePayload["network_code"] = "raw provider failure response";
+$unsafeFailureExecution = $safeFailureExecution;
+$unsafeFailureExecution["stdout"] = json_encode($unsafeFailurePayload);
+$unsafeFailureExecution["stdout_bytes"] = strlen($unsafeFailureExecution["stdout"]);
+$unsafeFailureEvaluation = paddleocr_evaluate_node_process($unsafeFailureExecution);
+assert_paddleocr_process(
+    $unsafeFailureEvaluation["http_status"] === null
+        && $unsafeFailureEvaluation["provider_code"] === null
+        && $unsafeFailureEvaluation["network_code"] === null
+        && strpos(json_encode($unsafeFailureEvaluation), "secret-token-value") === false,
+    "Untrusted upstream diagnostic fields must be rejected without leaking values."
+);
+
 $tokenEnvironment = paddleocr_child_process_environment(
     $environment,
     "fixture-child-token"

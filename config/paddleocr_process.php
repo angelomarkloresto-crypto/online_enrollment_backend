@@ -4,8 +4,13 @@ function paddleocr_safe_error_category(mixed $category): ?string
 {
     $allowedCategories = [
         "empty_stdout",
+        "authentication_error",
         "invalid_json",
         "invalid_ocr_result",
+        "invalid_provider_response",
+        "invalid_request",
+        "job_failed",
+        "network_error",
         "ocr_execution_failed",
         "process_exit_nonzero",
         "process_io_failed",
@@ -20,12 +25,75 @@ function paddleocr_safe_error_category(mixed $category): ?string
         "stdout_too_large",
         "token_missing",
         "upstream_api_error",
-        "upstream_timeout"
+        "upstream_timeout",
+        "provider_error",
+        "rate_limited"
     ];
 
     return is_string($category) && in_array($category, $allowedCategories, true)
         ? $category
         : null;
+}
+
+function paddleocr_safe_http_status(mixed $status): ?int
+{
+    return is_int($status) && $status >= 100 && $status <= 599
+        ? $status
+        : null;
+}
+
+function paddleocr_safe_provider_code(mixed $code): ?int
+{
+    if (is_string($code) && preg_match('/^[0-9]{1,9}$/', $code)) {
+        $code = (int)$code;
+    }
+
+    return is_int($code) && $code > 0 && $code <= 999999999
+        ? $code
+        : null;
+}
+
+function paddleocr_safe_network_code(mixed $code): ?string
+{
+    $allowedCodes = [
+        "CERT_HAS_EXPIRED",
+        "ECONNABORTED",
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "EAI_AGAIN",
+        "EHOSTUNREACH",
+        "ENETUNREACH",
+        "ENOTFOUND",
+        "EPIPE",
+        "ETIMEDOUT",
+        "ERR_NETWORK",
+        "ERR_TLS_CERT_ALTNAME_INVALID",
+        "UND_ERR_ABORTED",
+        "UND_ERR_BODY_TIMEOUT",
+        "UND_ERR_CONNECT_TIMEOUT",
+        "UND_ERR_HEADERS_TIMEOUT",
+        "UND_ERR_SOCKET",
+        "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+    ];
+
+    return is_string($code) && in_array($code, $allowedCodes, true)
+        ? $code
+        : null;
+}
+
+function paddleocr_node_failure_diagnostics(array $payload): array
+{
+    return [
+        "http_status" => paddleocr_safe_http_status(
+            $payload["http_status"] ?? null
+        ),
+        "provider_code" => paddleocr_safe_provider_code(
+            $payload["provider_code"] ?? null
+        ),
+        "network_code" => paddleocr_safe_network_code(
+            $payload["network_code"] ?? null
+        )
+    ];
 }
 
 function paddleocr_child_stderr_category(string $stderrPath): ?string
@@ -282,22 +350,23 @@ function paddleocr_evaluate_node_process(array $execution): array
     $stderrCategory = paddleocr_safe_error_category(
         $execution["stderr_category"] ?? null
     );
+    $diagnostics = paddleocr_node_failure_diagnostics($payload);
     $exitCode = $execution["exit_code"] ?? null;
     if (!is_int($exitCode) || $exitCode !== 0) {
-        return [
+        return array_merge([
             "success" => false,
             "category" => $payloadCategory
                 ?? $stderrCategory
                 ?? "process_exit_nonzero"
-        ];
+        ], $diagnostics);
     }
     if (($payload["success"] ?? false) !== true) {
-        return [
+        return array_merge([
             "success" => false,
             "category" => $payloadCategory
                 ?? $stderrCategory
                 ?? "ocr_execution_failed"
-        ];
+        ], $diagnostics);
     }
     if (!is_array($payload["pages"] ?? null)
         || count($payload["pages"]) === 0
@@ -324,14 +393,23 @@ function paddleocr_public_error_message(string $category): string
         case "process_timeout":
         case "upstream_timeout":
             return "OCR processing timed out. Please try again.";
+        case "rate_limited":
+            return "OCR service is busy. Please try again later.";
+        case "network_error":
+            return "OCR service is temporarily unreachable. Please try again later.";
+        case "authentication_error":
+        case "invalid_request":
+        case "provider_error":
+        case "job_failed":
         case "upstream_api_error":
             return "OCR service could not process the image. Please try again later.";
-        case "process_start_failed":
-            return "OCR service could not be started. Please try again later.";
+        case "invalid_provider_response":
         case "empty_stdout":
         case "invalid_json":
         case "invalid_ocr_result":
             return "OCR service returned an invalid result. Please try again.";
+        case "process_start_failed":
+            return "OCR service could not be started. Please try again later.";
         default:
             return "OCR processing failed. Please try again later.";
     }

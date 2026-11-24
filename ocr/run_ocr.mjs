@@ -1,5 +1,9 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import {
+  classifyPaddleOcrFailure,
+  createPaddleOcrFetchTracker,
+} from "./paddleocr_diagnostics.mjs";
 
 const require = createRequire(
   new URL("./package.json", import.meta.url),
@@ -12,19 +16,9 @@ class PaddleOCRFailure extends Error {
   }
 }
 
-function failureCategory(error, stage) {
+function failureCategory(error) {
   if (error instanceof PaddleOCRFailure) {
     return error.category;
-  }
-  if (stage === "upstream_request") {
-    if (
-      error?.name === "AbortError" ||
-      error?.code === "ETIMEDOUT" ||
-      error?.code === "ECONNABORTED"
-    ) {
-      return "upstream_timeout";
-    }
-    return "upstream_api_error";
   }
   return "ocr_execution_failed";
 }
@@ -36,6 +30,12 @@ async function performOcr() {
   let result = null;
   let stage = "input_validation";
   let errorCategory = null;
+  let upstreamDiagnostics = {
+    httpStatus: null,
+    providerCode: null,
+    networkCode: null,
+  };
+  const fetchTracker = createPaddleOcrFetchTracker();
 
   try {
     if (!imagePath) {
@@ -52,6 +52,7 @@ async function performOcr() {
         token,
         requestTimeout: 300000,
         pollTimeout: 600000,
+        fetch: fetchTracker.fetch,
       });
     } catch {
       throw new PaddleOCRFailure("sdk_initialization_failed");
@@ -87,7 +88,17 @@ async function performOcr() {
       text,
     };
   } catch (error) {
-    errorCategory = failureCategory(error, stage);
+    if (error instanceof PaddleOCRFailure) {
+      errorCategory = failureCategory(error);
+    } else if (stage === "upstream_request") {
+      upstreamDiagnostics = classifyPaddleOcrFailure(
+        error,
+        fetchTracker.diagnostics,
+      );
+      errorCategory = upstreamDiagnostics.category;
+    } else {
+      errorCategory = failureCategory(error);
+    }
   }
 
   if (client && typeof client.close === "function") {
@@ -105,6 +116,9 @@ async function performOcr() {
       success: false,
       message: "PaddleOCR request failed.",
       error_category: errorCategory,
+      http_status: upstreamDiagnostics.httpStatus,
+      provider_code: upstreamDiagnostics.providerCode,
+      network_code: upstreamDiagnostics.networkCode,
     };
   }
 

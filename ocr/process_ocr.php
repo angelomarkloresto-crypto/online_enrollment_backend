@@ -607,7 +607,17 @@ if (!$evaluation["success"]) {
         "process_io_failed"
     ], true)) {
         $stage = "process_capture";
-    } elseif (in_array($category, ["upstream_api_error", "upstream_timeout"], true)) {
+    } elseif (in_array($category, [
+        "authentication_error",
+        "invalid_request",
+        "job_failed",
+        "network_error",
+        "provider_error",
+        "rate_limited",
+        "upstream_api_error",
+        "upstream_timeout",
+        "invalid_provider_response"
+    ], true)) {
         $stage = "upstream_request";
     } elseif ($category === "sdk_initialization_failed") {
         $stage = "sdk_initialization";
@@ -619,12 +629,18 @@ if (!$evaluation["success"]) {
     $stdoutBytes = is_int($execution["stdout_bytes"] ?? null)
         ? $execution["stdout_bytes"]
         : 0;
+    $httpStatus = $evaluation["http_status"] ?? null;
+    $providerCode = $evaluation["provider_code"] ?? null;
+    $networkCode = $evaluation["network_code"] ?? null;
     error_log(
         "PaddleOCR failure request_id=" . $requestId
         . " stage=" . $stage
         . " exit_code=" . $exitCodeLabel
         . " stdout_bytes=" . $stdoutBytes
         . " category=" . $category
+        . " http_status=" . (is_int($httpStatus) ? (string)$httpStatus : "none")
+        . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
+        . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
     );
     http_response_code(
         in_array($category, ["process_timeout", "upstream_timeout"], true)

@@ -23,27 +23,48 @@ $mime = $uploadValidation["mime"];
 $extension = $uploadValidation["extension"];
 
 $reference = null;
+$stage = "reference_creation";
 try {
     $token = bin2hex(random_bytes(16));
     $fileName = "report_" . $token . "." . $extension;
-    $reference = supabase_storage_upload_file(
-        "ocr-temp",
-        "pending/" . $token . "." . $extension,
-        $file["tmp_name"],
-        $mime,
-        10 * 1024 * 1024
+    $objectPath = "pending/" . $token . "." . $extension;
+    $reference = supabase_storage_reference("ocr-temp", $objectPath);
+
+    $stage = "storage_upload";
+    ocr_upload_and_store_session_reference(
+        $fileName,
+        $reference,
+        static function () use ($objectPath, $file, $mime): string {
+            return supabase_storage_upload_file(
+                "ocr-temp",
+                $objectPath,
+                $file["tmp_name"],
+                $mime,
+                10 * 1024 * 1024
+            );
+        }
     );
-    ocr_store_session_upload($fileName, $reference);
-    session_write_close();
+
+    $stage = "session_persist";
+    if (!session_write_close()) {
+        throw new RuntimeException("Could not persist the OCR upload session.");
+    }
 } catch (Throwable $exception) {
     if ($reference !== null) {
         try {
             supabase_storage_delete($reference);
         } catch (Throwable $cleanupException) {
-            error_log("Failed OCR upload could not be removed from Storage.");
+            error_log(
+                "OCR upload cleanup failed (" .
+                ocr_storage_failure_diagnostic($cleanupException) .
+                ")."
+            );
         }
     }
-    error_log("OCR source upload failed: " . get_class($exception));
+    error_log(
+        "OCR source upload failed at " . $stage . " (" .
+        ocr_storage_failure_diagnostic($exception) . ")."
+    );
     http_response_code(500);
     echo json_encode(["success" => false, "message" => "Failed to save image for OCR."]);
     exit;

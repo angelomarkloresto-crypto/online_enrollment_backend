@@ -457,7 +457,7 @@ if ($upload === null) {
 session_write_close();
 $reference = (string)$upload["reference"];
 if (supabase_storage_parse_reference($reference) === null
-    || strpos($reference, "supabase://ocr-temp/pending/") !== 0) {
+    || $reference !== ocr_expected_report_card_reference($filename)) {
     respond(false, "Uploaded image reference is invalid.");
 }
 try {

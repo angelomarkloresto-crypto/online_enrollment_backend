@@ -73,13 +73,7 @@ if (stripos($studentTypeRaw, "Returning") !== false) {
 
 $averageGrade = (float)$averageInput;
 $levelType = $gradeLevel >= 11 ? "SHS" : "JHS";
-$fileFields = [
-    "report_card_front" => ["required" => true, "type" => "report_card_front"],
-    "report_card_back" => ["required" => true, "type" => "report_card_back"],
-    "birth_certificate" => ["required" => $gradeLevel === 7, "type" => "birth_certificate"],
-    "good_moral" => ["required" => false, "type" => "good_moral"],
-    "certificate_of_transfer" => ["required" => false, "type" => "certificate_of_transfer"]
-];
+$fileFields = ocr_enrollment_requirement_fields($gradeLevel);
 $enrollmentTempFiles = [];
 $enrollmentSourceReferences = [];
 register_shutdown_function(static function () use (&$enrollmentTempFiles): void {
@@ -108,10 +102,8 @@ foreach ($fileFields as $field => $configuration) {
         $conn->close();
         exit;
     }
-    $upload = $_SESSION["ocr_uploads"][$providedName] ?? null;
-    if (!is_array($upload) || (int)($upload["student_id"] ?? 0) !== $studentId
-        || (int)($upload["created_at"] ?? 0) < time() - 1800
-        || !is_string($upload["reference"] ?? null)) {
+    $upload = ocr_get_student_session_upload($providedName, $studentId);
+    if ($upload === null) {
         http_response_code(400);
         echo json_encode(["success" => false, "message" => ucfirst(str_replace("_", " ", $field)) . " is missing. Please re-upload."]);
         $conn->close();

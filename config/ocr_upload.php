@@ -47,6 +47,18 @@ function ocr_normalize_report_card_filename(mixed $filename): ?string
     return $filename;
 }
 
+function ocr_expected_report_card_reference(mixed $filename): ?string
+{
+    $normalizedFilename = ocr_normalize_report_card_filename($filename);
+    if ($normalizedFilename === null) {
+        return null;
+    }
+
+    $token = substr($normalizedFilename, 7, 32);
+    $extension = strtolower(pathinfo($normalizedFilename, PATHINFO_EXTENSION));
+    return "supabase://ocr-temp/pending/" . $token . "." . $extension;
+}
+
 function ocr_session_student_id(): ?int
 {
     $studentId = filter_var($_SESSION["student_id"] ?? null, FILTER_VALIDATE_INT);
@@ -93,6 +105,88 @@ function ocr_get_session_upload(string $filename): ?array
     return $upload;
 }
 
+function ocr_get_student_session_upload(string $filename, int $studentId): ?array
+{
+    if ($studentId < 1 || ocr_session_student_id() !== $studentId) {
+        return null;
+    }
+
+    $upload = ocr_get_session_upload($filename);
+    if ($upload === null || $upload["student_id"] === null) {
+        return null;
+    }
+
+    $uploadStudentId = filter_var($upload["student_id"], FILTER_VALIDATE_INT);
+    $expectedReference = ocr_expected_report_card_reference($filename);
+    if ($uploadStudentId === false
+        || $uploadStudentId !== $studentId
+        || $expectedReference === null
+        || $upload["reference"] !== $expectedReference) {
+        return null;
+    }
+
+    return $upload;
+}
+
+function ocr_upload_and_store_session_reference(
+    string $filename,
+    string $reference,
+    callable $upload
+): void {
+    if (ocr_expected_report_card_reference($filename) !== $reference) {
+        throw new InvalidArgumentException("Invalid OCR upload reference.");
+    }
+
+    $storedReference = $upload();
+    if (!is_string($storedReference) || $storedReference !== $reference) {
+        throw new RuntimeException("OCR Storage did not confirm the expected object.");
+    }
+
+    ocr_store_session_upload($filename, $storedReference);
+}
+
+function ocr_storage_failure_diagnostic(Throwable $exception): string
+{
+    if (class_exists("SupabaseStorageHttpException", false)
+        && $exception instanceof SupabaseStorageHttpException) {
+        $code = $exception->diagnosticCode;
+        if (preg_match('/\A[a-z0-9_]{1,64}\z/', $code) !== 1) {
+            $code = "unclassified_storage_error";
+        }
+        $status = $exception->httpStatus >= 100 && $exception->httpStatus <= 599
+            ? $exception->httpStatus
+            : 0;
+        return "storage_http_" . $status . "_" . $code;
+    }
+
+    if (class_exists("SupabaseStorageException", false)
+        && $exception instanceof SupabaseStorageException) {
+        $code = $exception->diagnosticCode;
+        return preg_match('/\A[a-z0-9_]{1,64}\z/', $code) === 1
+            ? "storage_" . $code
+            : "storage_error";
+    }
+
+    return "unexpected_error";
+}
+
+function ocr_enrollment_requirement_fields(int $gradeLevel): array
+{
+    return [
+        "report_card_front" => ["required" => true, "type" => "report_card_front"],
+        "report_card_back" => ["required" => true, "type" => "report_card_back"],
+        "birth_certificate" => [
+            "required" => $gradeLevel === 7,
+            "type" => "birth_certificate"
+        ],
+        "good_moral" => ["required" => false, "type" => "good_moral"],
+        "certificate_of_transfer" => [
+            "required" => false,
+            "type" => "certificate_of_transfer"
+        ]
+    ];
+}
+
 function ocr_pending_uploads_for_student_login(int $studentId): array
 {
     if ($studentId < 1) {
@@ -115,10 +209,8 @@ function ocr_pending_uploads_for_student_login(int $studentId): array
             continue;
         }
 
-        $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-        $token = substr($filename, 7, 32);
-        $expectedReference = "supabase://ocr-temp/pending/" . $token . "." . $extension;
-        if ($upload["reference"] !== $expectedReference) {
+        $expectedReference = ocr_expected_report_card_reference($filename);
+        if ($expectedReference === null || $upload["reference"] !== $expectedReference) {
             continue;
         }
 

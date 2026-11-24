@@ -1,0 +1,144 @@
+<?php
+
+require_once __DIR__ . "/../config/supabase_storage.php";
+require_once __DIR__ . "/../config/student_data_protection.php";
+
+function assert_enrollment_upload(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+session_id(bin2hex(random_bytes(16)));
+student_start_session();
+$_SESSION = [];
+
+$files = [
+    "report_card_front" => "report_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg",
+    "report_card_back" => "report_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+    "birth_certificate" => "report_cccccccccccccccccccccccccccccccc.jpg",
+    "good_moral" => "report_dddddddddddddddddddddddddddddddd.png"
+];
+
+foreach ($files as $filename) {
+    $reference = ocr_expected_report_card_reference($filename);
+    $storageCalled = false;
+    ocr_upload_and_store_session_reference(
+        $filename,
+        $reference,
+        static function () use (&$storageCalled, $reference): string {
+            $storageCalled = true;
+            return $reference;
+        }
+    );
+    assert_enrollment_upload(
+        $storageCalled && ocr_get_session_upload($filename) !== null,
+        "A successful Storage write must retain its session-bound reference."
+    );
+}
+
+assert_enrollment_upload(
+    array_keys(ocr_pending_uploads_for_student_login(42)) === array_values($files),
+    "All four anonymous requirement references must survive the login transition."
+);
+student_login_session(["student_id" => 42, "must_change_password" => 0]);
+foreach ($files as $filename) {
+    assert_enrollment_upload(
+        ocr_get_student_session_upload($filename, 42) !== null,
+        "Each retained requirement must be accessible to its authenticated owner."
+    );
+    assert_enrollment_upload(
+        ocr_get_student_session_upload($filename, 43) === null,
+        "Another student must not access the requirement reference."
+    );
+}
+
+$expiredFilename = "report_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg";
+$_SESSION["ocr_uploads"][$expiredFilename] = [
+    "reference" => ocr_expected_report_card_reference($expiredFilename),
+    "student_id" => 42,
+    "created_at" => time() - 1801
+];
+assert_enrollment_upload(
+    ocr_get_student_session_upload($expiredFilename, 42) === null,
+    "Expired requirement references must be rejected."
+);
+
+$gradeSevenFields = ocr_enrollment_requirement_fields(7);
+$gradeEightFields = ocr_enrollment_requirement_fields(8);
+assert_enrollment_upload(
+    $gradeSevenFields["report_card_front"]["required"]
+        && $gradeSevenFields["report_card_back"]["required"]
+        && $gradeSevenFields["birth_certificate"]["required"]
+        && !$gradeSevenFields["good_moral"]["required"]
+        && !$gradeEightFields["birth_certificate"]["required"],
+    "Report cards stay required, Grade 7 PSA stays required, and Good Moral stays optional."
+);
+
+$failedFilename = "report_ffffffffffffffffffffffffffffffff.jpg";
+$failedReference = ocr_expected_report_card_reference($failedFilename);
+$storageFailure = new SupabaseStorageHttpException(
+    403,
+    "access_denied",
+    "Bearer secret-token; pending/private-document.jpg"
+);
+try {
+    ocr_upload_and_store_session_reference(
+        $failedFilename,
+        $failedReference,
+        static function () use ($storageFailure): string {
+            throw $storageFailure;
+        }
+    );
+    throw new RuntimeException("A failed Storage write must be propagated.");
+} catch (SupabaseStorageHttpException $exception) {
+    $diagnostic = ocr_storage_failure_diagnostic($exception);
+    assert_enrollment_upload(
+        $diagnostic === "storage_http_403_access_denied"
+            && strpos($diagnostic, "secret-token") === false
+            && strpos($diagnostic, "private-document") === false
+            && ocr_get_session_upload($failedFilename) === null,
+        "Storage failures must stay safe and must not create successful session references."
+    );
+}
+
+$submitSource = file_get_contents(__DIR__ . "/../student/submit_enrollment.php");
+assert_enrollment_upload(is_string($submitSource), "Could not read the enrollment submission endpoint.");
+$scanSource = file_get_contents(__DIR__ . "/../ocr/scan_report_card.php");
+assert_enrollment_upload(is_string($scanSource), "Could not read the OCR upload endpoint.");
+assert_enrollment_upload(
+    strpos($scanSource, '"message" => "Failed to save image for OCR."') !== false
+        && strpos($scanSource, '$exception->getMessage()') === false
+        && strpos($scanSource, '$cleanupException->getMessage()') === false,
+    "OCR upload failures must return a generic client response and avoid logging exception messages."
+);
+$authPosition = strpos($submitSource, 'require_student_id_session($conn)');
+$storagePosition = strpos($submitSource, 'supabase_storage_upload_file(');
+$requirementsPosition = strpos($submitSource, 'INSERT INTO requirements');
+$commitPosition = strpos($submitSource, '$conn->commit()');
+$sourceCleanupPosition = strpos(
+    $submitSource,
+    'foreach ($enrollmentSourceReferences as $reference => $providedName)'
+);
+assert_enrollment_upload(
+    $authPosition !== false
+        && $storagePosition !== false
+        && $requirementsPosition !== false
+        && $commitPosition !== false
+        && $sourceCleanupPosition !== false
+        && $authPosition < $storagePosition
+        && $storagePosition < $requirementsPosition
+        && $requirementsPosition < $commitPosition
+        && $storagePosition < $commitPosition
+        && $commitPosition < $sourceCleanupPosition
+        && strpos($submitSource, '$removeUploadedReferences();') < $sourceCleanupPosition,
+    "Submission must authenticate, persist final files transactionally, retain temp files on failure, and consume them only after commit."
+);
+assert_enrollment_upload(
+    strpos($submitSource, '"student-documents"') !== false,
+    "Final enrollment files must be stored in the existing private documents bucket."
+);
+
+session_write_close();
+echo "Enrollment requirement upload tests passed." . PHP_EOL;

@@ -7,6 +7,7 @@ include_once __DIR__ . "/../config/cors.php";
 require_once __DIR__ . "/../config/student_data_protection.php";
 require_once __DIR__ . "/../config/supabase_storage.php";
 require_once __DIR__ . "/../config/ocr_upload.php";
+require_once __DIR__ . "/../config/paddleocr.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -480,9 +481,8 @@ if ($scriptPath === false || !is_file($scriptPath)) {
     respond(false, "OCR script is unavailable.");
 }
 
-$token = getenv("PADDLEOCR_ACCESS_TOKEN");
-
-if (!is_string($token) || trim($token) === "") {
+$token = paddleocr_load_access_token();
+if ($token === null) {
     respond(false, "PaddleOCR API token is missing.");
 }
 
@@ -570,10 +570,10 @@ if (filesize($optimizedImagePath) >= filesize($realImagePath)) {
 $environment = getenv();
 
 if (!is_array($environment)) {
-    $environment = [];
+    respond(false, "PaddleOCR could not be started.");
 }
 
-$environment["PADDLEOCR_ACCESS_TOKEN"] = trim($token);
+$environment = paddleocr_child_process_environment($environment, $token);
 
 // Execute Node.js without passing the secret in the command string.
 $command = [

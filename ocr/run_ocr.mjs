@@ -48,7 +48,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`OCR error: ${error.message}\n`);
+main().catch(() => {
+  process.stderr.write("PaddleOCR request failed.\n");
   process.exitCode = 1;
 });

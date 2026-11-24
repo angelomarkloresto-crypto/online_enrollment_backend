@@ -77,10 +77,13 @@ if (!$check) {
     $conn->close();
     exit;
 }
+$emailLookupByteaText = $identity["email_lookup"] === null
+    ? null
+    : "\\x" . bin2hex($identity["email_lookup"]);
 $checkValues = [
     $identity["lrn_lookup"],
     $identity["cellphone_lookup"],
-    $identity["email_lookup"],
+    $emailLookupByteaText,
     $identity["email_lookup"]
 ];
 student_bind_values($check, $checkValues);

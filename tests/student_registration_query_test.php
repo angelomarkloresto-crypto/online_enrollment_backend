@@ -44,8 +44,17 @@ assert_student_registration_query(
         && strpos(
             $duplicateCheckSql,
             'lrn_lookup = ? OR cellphone_lookup = ? OR (CAST(? AS BYTEA) IS NOT NULL AND email_lookup = ?)'
-        ) !== false,
-    "The lookup parameters must match the BYTEA schema and type the optional email guard."
+        ) !== false
+        && strpos(
+            $registrationSource,
+            '$emailLookupByteaText = $identity["email_lookup"] === null'
+        ) !== false
+        && strpos(
+            $registrationSource,
+            ': "\\\\x" . bin2hex($identity["email_lookup"]);'
+        ) !== false
+        && strpos($registrationSource, '    $emailLookupByteaText,') !== false,
+    "The lookup parameters must match the BYTEA schema and encode the optional guard as safe BYTEA text."
 );
 
 $databaseUrl = getenv("TEST_DATABASE_URL");
@@ -125,6 +134,29 @@ try {
         "The original uncast nullable parameter did not reproduce SQLSTATE 42P18."
     );
 
+    $emailLookupBytes = str_repeat(chr(0x97), 32);
+    $emailLookupByteaText = "\\x" . bin2hex($emailLookupBytes);
+    $reproducedInvalidByteError = false;
+    $pdo->exec("SAVEPOINT before_invalid_byte_query");
+    try {
+        execute_student_registration_query(
+            $pdo,
+            $duplicateCheckSql,
+            ["lrn-test", "phone-test", $emailLookupBytes, $emailLookupByteaText]
+        );
+    } catch (PDOException $exception) {
+        assert_student_registration_query(
+            $exception->getCode() === "22021",
+            "The raw binary optional email value should fail with SQLSTATE 22021."
+        );
+        $pdo->exec("ROLLBACK TO SAVEPOINT before_invalid_byte_query");
+        $reproducedInvalidByteError = true;
+    }
+    assert_student_registration_query(
+        $reproducedInvalidByteError,
+        "The raw binary optional email value did not reproduce SQLSTATE 22021."
+    );
+
     $fixedStatement = execute_student_registration_query(
         $pdo,
         $duplicateCheckSql,
@@ -135,14 +167,16 @@ try {
         "A null optional email lookup should not match a student."
     );
 
-    $pdo->exec(
+    execute_student_registration_query(
+        $pdo,
         "INSERT INTO students (student_id, lrn_lookup, cellphone_lookup, email_lookup)
-         VALUES (1, 'other-lrn', 'other-phone', 'email-digest')"
+         VALUES (1, ?, ?, ?)",
+        ["other-lrn", "other-phone", $emailLookupByteaText]
     );
     $fixedStatement = execute_student_registration_query(
         $pdo,
         $duplicateCheckSql,
-        ["lrn-test", "phone-test", "email-digest", "email-digest"]
+        ["lrn-test", "phone-test", $emailLookupByteaText, $emailLookupByteaText]
     );
     assert_student_registration_query(
         (int)$fixedStatement->fetchColumn() === 1,

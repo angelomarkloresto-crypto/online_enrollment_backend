@@ -632,6 +632,8 @@ if (!$evaluation["success"]) {
     $httpStatus = $evaluation["http_status"] ?? null;
     $providerCode = $evaluation["provider_code"] ?? null;
     $networkCode = $evaluation["network_code"] ?? null;
+    $requestPhase = $evaluation["request_phase"] ?? null;
+    $retryCount = $evaluation["retry_count"] ?? null;
     error_log(
         "PaddleOCR failure request_id=" . $requestId
         . " stage=" . $stage
@@ -641,6 +643,8 @@ if (!$evaluation["success"]) {
         . " http_status=" . (is_int($httpStatus) ? (string)$httpStatus : "none")
         . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
         . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
+        . " request_phase=" . (is_string($requestPhase) ? $requestPhase : "none")
+        . " retry_count=" . (is_int($retryCount) ? (string)$retryCount : "none")
     );
     http_response_code(
         in_array($category, ["process_timeout", "upstream_timeout"], true)

@@ -81,6 +81,20 @@ function paddleocr_safe_network_code(mixed $code): ?string
         : null;
 }
 
+function paddleocr_safe_request_phase(mixed $phase): ?string
+{
+    $allowedPhases = [
+        "job_submission",
+        "job_poll",
+        "result_download",
+        "other_request"
+    ];
+
+    return is_string($phase) && in_array($phase, $allowedPhases, true)
+        ? $phase
+        : null;
+}
+
 function paddleocr_node_failure_diagnostics(array $payload): array
 {
     return [
@@ -92,7 +106,15 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null
-        )
+        ),
+        "request_phase" => paddleocr_safe_request_phase(
+            $payload["request_phase"] ?? null
+        ),
+        "retry_count" => is_int($payload["retry_count"] ?? null)
+            && $payload["retry_count"] >= 0
+            && $payload["retry_count"] <= 100
+                ? $payload["retry_count"]
+                : null
     ];
 }
 

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   classifyPaddleOcrFailure,
@@ -8,6 +11,15 @@ import {
 
 const require = createRequire(new URL("../ocr/package.json", import.meta.url));
 const { PaddleOCRClient } = require("@paddleocr/api-sdk");
+
+function summarizeFormData(formData) {
+  return Array.from(formData.entries(), ([name, value]) => [
+    name,
+    typeof value === "string"
+      ? value
+      : { name: value.name, size: value.size, type: value.type },
+  ]);
+}
 
 test("classifies authentication responses by exact status", () => {
   for (const status of [401, 403]) {
@@ -71,6 +83,241 @@ test("classifies SDK and network timeouts separately from network failures", () 
     ).category,
     "network_error",
   );
+  assert.equal(
+    classifyPaddleOcrFailure(
+      { name: "NetworkError" },
+      { networkCode: "UND_ERR_SOCKET" },
+    ).category,
+    "network_error",
+  );
+});
+
+test("retries idempotent GETs after connection timeouts and socket resets", async () => {
+  for (const networkCode of ["UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"]) {
+    let attempts = 0;
+    const delays = [];
+    const tracker = createPaddleOcrFetchTracker(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw Object.assign(new Error("private socket detail"), {
+            code: networkCode,
+          });
+        }
+        return new Response("ok", { status: 200 });
+      },
+      { sleep: async (milliseconds) => delays.push(milliseconds) },
+    );
+
+    const response = await tracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs/job-123",
+      { method: "GET" },
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(attempts, 2);
+    assert.deepEqual(delays, [200]);
+    assert.deepEqual(tracker.diagnostics, {
+      httpStatus: null,
+      providerCode: null,
+      networkCode: null,
+      requestPhase: "job_poll",
+      retryCount: 1,
+    });
+    assert.equal(
+      JSON.stringify(tracker.diagnostics).includes("private socket detail"),
+      false,
+    );
+  }
+});
+
+test("exhausts bounded retries for a failing GET", async () => {
+  let attempts = 0;
+  const delays = [];
+  const tracker = createPaddleOcrFetchTracker(
+    async () => {
+      attempts += 1;
+      throw Object.assign(new Error("private connect detail"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      });
+    },
+    { sleep: async (milliseconds) => delays.push(milliseconds) },
+  );
+
+  await assert.rejects(
+    tracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs/job-123",
+      { method: "GET" },
+    ),
+  );
+
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [200, 600]);
+  assert.deepEqual(tracker.diagnostics, {
+    httpStatus: null,
+    providerCode: null,
+    networkCode: "UND_ERR_CONNECT_TIMEOUT",
+    requestPhase: "job_poll",
+    retryCount: 2,
+  });
+  assert.equal(
+    JSON.stringify(tracker.diagnostics).includes("private connect detail"),
+    false,
+  );
+});
+
+test("aborts during backoff without issuing another request", async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  let backoffStarted = false;
+  const tracker = createPaddleOcrFetchTracker(
+    async () => {
+      attempts += 1;
+      throw Object.assign(new Error("connect timeout"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      });
+    },
+    {
+      sleep: (_milliseconds, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(signal.reason),
+            { once: true },
+          );
+          backoffStarted = true;
+          controller.abort();
+        }),
+    },
+  );
+
+  await assert.rejects(
+    tracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs/job-123",
+      { method: "GET", signal: controller.signal },
+    ),
+    { name: "AbortError" },
+  );
+
+  assert.equal(backoffStarted, true);
+  assert.equal(attempts, 1);
+  assert.equal(tracker.diagnostics.retryCount, 0);
+});
+
+test("recovers SDK document parsing after a pre-connect POST timeout", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "paddleocr-retry-"));
+  const imagePath = path.join(directory, "fixture.jpg");
+  writeFileSync(imagePath, Buffer.from("synthetic image"));
+
+  let submitAttempts = 0;
+  let acceptedJobs = 0;
+  const formDataBodies = [];
+  let expectedBody;
+  const tracker = createPaddleOcrFetchTracker(async (input, init) => {
+    const url = String(input);
+    if (init.method === "POST") {
+      submitAttempts += 1;
+      assert.equal(init.body instanceof FormData, true);
+      formDataBodies.push(init.body);
+      if (submitAttempts === 1) {
+        expectedBody = summarizeFormData(init.body);
+        init.body.delete("model");
+        throw Object.assign(new Error("connect timeout"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        });
+      }
+      assert.deepEqual(summarizeFormData(init.body), expectedBody);
+      acceptedJobs += 1;
+      return new Response(
+        JSON.stringify({ code: 0, data: { jobId: "job-1" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v2/ocr/jobs/job-1")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            state: "done",
+            resultUrl: { jsonUrl: "https://results.invalid/job-1.jsonl" },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(
+      `${JSON.stringify({
+        result: {
+          layoutParsingResults: [{ markdown: { text: "recognized text" } }],
+        },
+      })}\n`,
+      { status: 200 },
+    );
+  }, { sleep: async () => {} });
+  const client = new PaddleOCRClient({
+    token: "fixture-token",
+    requestTimeout: 1000,
+    pollTimeout: 5000,
+    fetch: tracker.fetch,
+  });
+
+  try {
+    const result = await client.parseDocument({
+      filePath: imagePath,
+      model: "PaddleOCR-VL-1.6",
+    });
+
+    assert.equal(result.pages[0].markdownText, "recognized text");
+    assert.equal(submitAttempts, 2);
+    assert.equal(acceptedJobs, 1);
+    assert.notEqual(formDataBodies[0], formDataBodies[1]);
+    assert.equal(
+      formDataBodies[1].get("model"),
+      "PaddleOCR-VL-1.6",
+    );
+    assert.equal(tracker.diagnostics.retryCount, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("does not retry an ambiguous POST socket reset or provider HTTP error", async () => {
+  let submissionAttempts = 0;
+  let acceptedJobs = 0;
+  const socketTracker = createPaddleOcrFetchTracker(async () => {
+    submissionAttempts += 1;
+    acceptedJobs += 1;
+    throw Object.assign(new Error("socket closed after send"), {
+      code: "UND_ERR_SOCKET",
+    });
+  }, { sleep: async () => assert.fail("Ambiguous POST failures must not retry.") });
+
+  await assert.rejects(
+    socketTracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
+      { method: "POST", body: new FormData() },
+    ),
+  );
+  assert.equal(submissionAttempts, 1);
+  assert.equal(acceptedJobs, 1);
+  assert.equal(socketTracker.diagnostics.retryCount, 0);
+
+  let providerAttempts = 0;
+  const providerTracker = createPaddleOcrFetchTracker(async () => {
+    providerAttempts += 1;
+    return new Response(JSON.stringify({ code: 42, msg: "rejected" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }, { sleep: async () => assert.fail("Provider errors must not retry.") });
+
+  const response = await providerTracker.fetch(
+    "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
+    { method: "POST", body: new FormData() },
+  );
+  assert.equal(response.status, 401);
+  assert.equal(providerAttempts, 1);
+  assert.equal(providerTracker.diagnostics.retryCount, 0);
 });
 
 test("captures only safe status and numeric provider codes from HTTP responses", async () => {
@@ -98,6 +345,8 @@ test("captures only safe status and numeric provider codes from HTTP responses",
     httpStatus: 403,
     providerCode: 12004,
     networkCode: null,
+    requestPhase: "result_download",
+    retryCount: 0,
   });
   assert.equal(classified.category, "authentication_error");
   assert.equal(JSON.stringify(classified).includes(secret), false);
@@ -153,6 +402,8 @@ test("sanitizes network failures and never retains exception messages", async ()
     httpStatus: null,
     providerCode: null,
     networkCode: "ENOTFOUND",
+    requestPhase: "result_download",
+    retryCount: 0,
   });
   assert.equal(classified.category, "network_error");
   assert.equal(JSON.stringify(classified).includes(secret), false);

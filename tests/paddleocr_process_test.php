@@ -121,7 +121,9 @@ $safeFailurePayload = [
     "error_category" => "authentication_error",
     "http_status" => 403,
     "provider_code" => 12004,
-    "network_code" => "ENOTFOUND"
+    "network_code" => "ENOTFOUND",
+    "request_phase" => "job_submission",
+    "retry_count" => 1
 ];
 $safeFailureExecution = [
     "started" => true,
@@ -137,7 +139,9 @@ assert_paddleocr_process(
     $safeFailureEvaluation["category"] === "authentication_error"
         && $safeFailureEvaluation["http_status"] === 403
         && $safeFailureEvaluation["provider_code"] === 12004
-        && $safeFailureEvaluation["network_code"] === "ENOTFOUND",
+        && $safeFailureEvaluation["network_code"] === "ENOTFOUND"
+        && $safeFailureEvaluation["request_phase"] === "job_submission"
+        && $safeFailureEvaluation["retry_count"] === 1,
     "Only validated upstream diagnostics must pass through the PHP evaluator."
 );
 
@@ -145,6 +149,8 @@ $unsafeFailurePayload = $safeFailurePayload;
 $unsafeFailurePayload["http_status"] = 999;
 $unsafeFailurePayload["provider_code"] = "secret-token-value";
 $unsafeFailurePayload["network_code"] = "raw provider failure response";
+$unsafeFailurePayload["request_phase"] = "https://private-host.invalid";
+$unsafeFailurePayload["retry_count"] = -1;
 $unsafeFailureExecution = $safeFailureExecution;
 $unsafeFailureExecution["stdout"] = json_encode($unsafeFailurePayload);
 $unsafeFailureExecution["stdout_bytes"] = strlen($unsafeFailureExecution["stdout"]);
@@ -153,6 +159,8 @@ assert_paddleocr_process(
     $unsafeFailureEvaluation["http_status"] === null
         && $unsafeFailureEvaluation["provider_code"] === null
         && $unsafeFailureEvaluation["network_code"] === null
+        && $unsafeFailureEvaluation["request_phase"] === null
+        && $unsafeFailureEvaluation["retry_count"] === null
         && strpos(json_encode($unsafeFailureEvaluation), "secret-token-value") === false,
     "Untrusted upstream diagnostic fields must be rejected without leaking values."
 );

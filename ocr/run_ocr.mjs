@@ -34,6 +34,8 @@ async function performOcr() {
     httpStatus: null,
     providerCode: null,
     networkCode: null,
+    requestPhase: null,
+    retryCount: 0,
   };
   const fetchTracker = createPaddleOcrFetchTracker();
 
@@ -95,6 +97,9 @@ async function performOcr() {
         error,
         fetchTracker.diagnostics,
       );
+      upstreamDiagnostics.requestPhase =
+        fetchTracker.diagnostics.requestPhase;
+      upstreamDiagnostics.retryCount = fetchTracker.diagnostics.retryCount;
       errorCategory = upstreamDiagnostics.category;
     } else {
       errorCategory = failureCategory(error);
@@ -119,6 +124,8 @@ async function performOcr() {
       http_status: upstreamDiagnostics.httpStatus,
       provider_code: upstreamDiagnostics.providerCode,
       network_code: upstreamDiagnostics.networkCode,
+      request_phase: upstreamDiagnostics.requestPhase,
+      retry_count: upstreamDiagnostics.retryCount,
     };
   }
 

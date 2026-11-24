@@ -27,6 +27,113 @@ const TIMEOUT_ERROR_CODES = new Set([
   "UND_ERR_HEADERS_TIMEOUT",
 ]);
 
+const RETRYABLE_GET_ERROR_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+const RETRY_DELAYS_MS = [200, 600];
+const REQUEST_PHASES = new Set([
+  "job_submission",
+  "job_poll",
+  "result_download",
+  "other_request",
+]);
+
+function requestMethod(input, init) {
+  const method = init?.method ?? input?.method ?? "GET";
+  return typeof method === "string" ? method.toUpperCase() : "OTHER";
+}
+
+function requestPhase(input, method) {
+  let url;
+  try {
+    if (input instanceof URL) {
+      url = input;
+    } else if (typeof input === "string") {
+      url = new URL(input);
+    } else if (typeof input?.url === "string") {
+      url = new URL(input.url);
+    }
+  } catch {
+    return "other_request";
+  }
+
+  if (!url) {
+    return "other_request";
+  }
+  if (method === "POST" && url.pathname.endsWith("/api/v2/ocr/jobs")) {
+    return "job_submission";
+  }
+  if (method === "GET" && url.pathname.includes("/api/v2/ocr/jobs/")) {
+    return "job_poll";
+  }
+  return "result_download";
+}
+
+function waitBeforeRetry(milliseconds, signal) {
+  if (!signal) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new DOMException("The request was aborted.", "AbortError"),
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, milliseconds);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(
+        signal.reason ?? new DOMException("The request was aborted.", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function canRetry(method, networkCode) {
+  if (method === "GET") {
+    return RETRYABLE_GET_ERROR_CODES.has(networkCode);
+  }
+
+  // A connect timeout happens before an HTTP connection is established.
+  // Other POST failures may occur after the provider accepted the OCR job.
+  return method === "POST" && networkCode === "UND_ERR_CONNECT_TIMEOUT";
+}
+
+function copyFormData(formData) {
+  const copy = new FormData();
+  for (const [name, value] of formData.entries()) {
+    if (typeof value === "string") {
+      copy.append(name, value);
+    } else {
+      copy.append(name, value, value.name);
+    }
+  }
+  return copy;
+}
+
+function createReplayableBodyFactory(body) {
+  if (body === undefined || body === null || typeof body === "string") {
+    return () => body;
+  }
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const snapshot = copyFormData(body);
+    return () => copyFormData(snapshot);
+  }
+  return null;
+}
+
 function safeHttpStatus(value) {
   return Number.isInteger(value) && value >= 100 && value <= 599
     ? value
@@ -79,42 +186,77 @@ function findNetworkCode(error) {
   return null;
 }
 
-export function createPaddleOcrFetchTracker(fetchImplementation = fetch) {
+export function createPaddleOcrFetchTracker(
+  fetchImplementation = fetch,
+  { sleep = waitBeforeRetry } = {},
+) {
   const diagnostics = {
     httpStatus: null,
     providerCode: null,
     networkCode: null,
+    requestPhase: null,
+    retryCount: 0,
   };
 
-  const trackedFetch = async (...args) => {
-    try {
-      const response = await fetchImplementation(...args);
-      const status = safeHttpStatus(response?.status);
-      if (status !== null && response.ok === false) {
-        diagnostics.httpStatus = status;
-      }
+  const trackedFetch = async (input, init) => {
+    const method = requestMethod(input, init);
+    const phase = requestPhase(input, method);
+    const signal = init?.signal ?? input?.signal;
+    const isRequestInput =
+      typeof Request !== "undefined" && input instanceof Request;
+    const bodyFactory = isRequestInput
+      ? null
+      : createReplayableBodyFactory(init?.body);
+    diagnostics.requestPhase = REQUEST_PHASES.has(phase)
+      ? phase
+      : "other_request";
 
-      const contentType = response?.headers?.get("content-type") ?? "";
-      if (
-        typeof contentType === "string" &&
-        /^(application\/json|application\/[^;]+\+json)(?:\s*;|$)/i.test(contentType)
-      ) {
-        try {
-          const payload = await response.clone().json();
-          const providerCode = findProviderCode(payload);
-          if (providerCode !== null) {
-            diagnostics.httpStatus = status ?? diagnostics.httpStatus;
-            diagnostics.providerCode = providerCode;
-          }
-        } catch {
-          // The SDK handles malformed response bodies; retain no body data here.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const requestInit =
+          init === undefined || bodyFactory === null
+            ? init
+            : { ...init, body: bodyFactory() };
+        const response = await fetchImplementation(input, requestInit);
+        diagnostics.networkCode = null;
+        const status = safeHttpStatus(response?.status);
+        if (status !== null && response.ok === false) {
+          diagnostics.httpStatus = status;
         }
-      }
 
-      return response;
-    } catch (error) {
-      diagnostics.networkCode = findNetworkCode(error);
-      throw error;
+        const contentType = response?.headers?.get("content-type") ?? "";
+        if (
+          typeof contentType === "string" &&
+          /^(application\/json|application\/[^;]+\+json)(?:\s*;|$)/i.test(contentType)
+        ) {
+          try {
+            const payload = await response.clone().json();
+            const providerCode = findProviderCode(payload);
+            if (providerCode !== null) {
+              diagnostics.httpStatus = status ?? diagnostics.httpStatus;
+              diagnostics.providerCode = providerCode;
+            }
+          } catch {
+            // The SDK handles malformed response bodies; retain no body data here.
+          }
+        }
+
+        return response;
+      } catch (error) {
+        const networkCode = findNetworkCode(error);
+        diagnostics.networkCode = networkCode;
+        if (
+          attempt >= RETRY_DELAYS_MS.length ||
+          !canRetry(method, networkCode) ||
+          bodyFactory === null ||
+          signal?.aborted
+        ) {
+          throw error;
+        }
+
+        await sleep(RETRY_DELAYS_MS[attempt], signal);
+        diagnostics.retryCount += 1;
+      }
     }
   };
 

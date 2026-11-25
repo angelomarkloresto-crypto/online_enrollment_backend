@@ -23,22 +23,41 @@ sed -ri "s/<VirtualHost \*:[0-9]+>/<VirtualHost *:${port}>/" \
 listen_config=/etc/apache2/ports.conf
 vhost_config=/etc/apache2/sites-enabled/000-default.conf
 
-if ! grep -Eq "^[[:space:]]*Listen[[:space:]]+${port}([[:space:]]|$)" "$listen_config"; then
-    echo "Apache Listen directive for PORT=${port} was not found in ${listen_config}." >&2
+if [ ! -f "$listen_config" ]; then
+    echo "Apache Listen configuration was not found: ${listen_config}." >&2
     exit 1
 fi
-if ! grep -Fqx "<VirtualHost *:${port}>" "$vhost_config"; then
-    echo "Apache VirtualHost for PORT=${port} was not found in ${vhost_config}." >&2
+if [ ! -f "$vhost_config" ]; then
+    echo "Active Apache VirtualHost configuration was not found: ${vhost_config}." >&2
     exit 1
 fi
 
-echo "Starting Apache on PORT=${port}." >&2
-grep -E '^[[:space:]]*Listen[[:space:]]+[0-9]+' "$listen_config" >&2
-grep -E '^[[:space:]]*<VirtualHost[[:space:]]+' "$vhost_config" >&2
+listen_directives=$(grep -E '^[[:space:]]*Listen[[:space:]]+' "$listen_config" || true)
+if [ -z "$listen_directives" ] \
+    || printf '%s\n' "$listen_directives" \
+        | grep -Ev "^[[:space:]]*Listen[[:space:]]+${port}([[:space:]]|$)" >/dev/null; then
+    echo "Apache Listen directives do not all match PORT=${port} in ${listen_config}." >&2
+    exit 1
+fi
 
-if ! apache2ctl -t; then
+vhost_directives=$(grep -E '^[[:space:]]*<VirtualHost[[:space:]]+' "$vhost_config" || true)
+if [ -z "$vhost_directives" ] \
+    || printf '%s\n' "$vhost_directives" \
+        | grep -Ev "^[[:space:]]*<VirtualHost[[:space:]]+\\*:${port}>[[:space:]]*$" >/dev/null; then
+    echo "Active Apache VirtualHost directives do not all match PORT=${port} in ${vhost_config}." >&2
+    exit 1
+fi
+
+echo "Resolved Apache PORT=${port}." >&2
+echo "Apache Listen directives from ${listen_config}:" >&2
+printf '%s\n' "$listen_directives" >&2
+echo "Active Apache VirtualHost directives from ${vhost_config}:" >&2
+printf '%s\n' "$vhost_directives" >&2
+
+if ! apache2ctl configtest; then
     echo "Apache configuration validation failed for PORT=${port}; refusing to start." >&2
     exit 1
 fi
 
+echo "Starting Apache in the foreground on PORT=${port}." >&2
 exec apache2-foreground

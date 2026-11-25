@@ -14,9 +14,10 @@ bucket **private**:
 Do not add public bucket policies. The PHP service uses the Storage REST API and
 its server-side service role credential; file reads are proxied by authenticated
 PHP endpoints. No public object URLs are stored. Remove abandoned objects from
-`ocr-temp` periodically: successful OCR uploads are retained for the enrollment
-submission step, then deleted when that submission commits. A failed OCR or
-abandoned submission may leave a temporary object behind.
+`ocr-temp` with the scheduled cleanup job described below: successful OCR
+uploads are retained for the enrollment submission step, then deleted when that
+submission commits. A failed OCR or abandoned submission may leave a temporary
+object until the scheduled cleanup runs.
 
 The existing requirements, donation, item-donation, and section columns are
 large enough for the `supabase://bucket/object-path` references. No database
@@ -60,6 +61,68 @@ or encryption keys in the frontend.
 
 The `healthz.php` endpoint checks the PHP/database path and the presence and
 shape of existing data-protection keys. It does not expose connection details.
+
+### Temporary PaddleOCR connectivity diagnostic
+
+For a temporary, authenticated outbound-connectivity check, set the Render
+environment variable `PADDLEOCR_CONNECTIVITY_DIAGNOSTIC_SECRET` to a
+cryptographically random 64-character hexadecimal value (for example, generate
+one with `openssl rand -hex 32`). Store it as a Render secret; do not put it in
+the repository, configuration files, or logs. Enter it only transiently into
+the authenticated client's secure prompt.
+
+Send an HTTPS `POST` with `Authorization: Bearer <secret>` and no request body
+to `/ocr/paddleocr_connectivity.php`. The endpoint has no CORS access, rejects
+other HTTP methods, and returns only the Node version, destination hostname,
+proxy-variable presence, DNS/TCP/TLS phase results, an HTTP status if received,
+and allowlisted error codes. Call it from a trusted client using the existing
+Render service's public HTTPS hostname; do not enable verbose HTTP logging. Its
+Node probe sends an unauthenticated `GET` to
+the SDK jobs route; it sends no PaddleOCR token, document, authorization
+header, or request body. DNS, TCP, and TLS are checked in sequence; dependent
+checks report `status: "skipped"` with `DNS_FAILED` or `TCP_FAILED` when an
+earlier phase fails. The HTTP probe is separately attempted and has its own
+strict timeout.
+
+After diagnosis, remove `ocr/paddleocr_connectivity.php`,
+`ocr/paddleocr_connectivity_probe.mjs`, `config/paddleocr_connectivity.php`,
+`tests/paddleocr_connectivity_auth_test.php`, and
+`tests/paddleocr_connectivity_test.mjs` and
+`tests/paddleocr_connectivity_deployment_path_test.php` from the repository,
+remove the three diagnostic-file checks from the Dockerfile, remove
+`PADDLEOCR_CONNECTIVITY_DIAGNOSTIC_SECRET` from the Render service, and redeploy
+the service. Do not leave this temporary endpoint or its secret configured.
+
+### OCR temporary-upload cleanup Cron Job
+
+Create a Render **Cron Job** from the same backend repository and branch, using
+the repository root as the build context and the root `Dockerfile`. Set its
+command to:
+
+```sh
+php /var/www/html/scripts/cleanup_ocr_temp.php --delete
+```
+
+Schedule it daily (Render schedules use UTC). Before enabling deletion, run
+`php /var/www/html/scripts/cleanup_ocr_temp.php` from the Cron Job shell or
+temporarily use that as the job command; without `--delete`, it only lists and
+counts eligible objects. The cleanup uses the same server-side Supabase Storage
+API authentication as the PHP service, lists only `ocr-temp/pending/`, and
+deletes only validated generated object names whose Storage `created_at` is
+older than 24 hours. It does not require database, OCR, email, or frontend
+environment variables.
+
+Set only these Supabase environment variables on the Cron Job, using the
+existing values from the PHP service:
+
+- `SUPABASE_URL`
+- `SUPABASE_SECRET_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` if using the legacy
+  key variable
+
+`SUPABASE_SECRET_KEY` takes precedence when both key variables are configured.
+Keep the key in Render's secret environment-variable store; never put it in the
+command, repository, or logs. A failed listing or deletion exits unsuccessfully
+and does not report cleanup as complete.
 
 Before enabling staging traffic, provision an administrator through an
 approved trusted process. `admin_register.php` is disabled when

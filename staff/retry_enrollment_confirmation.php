@@ -50,7 +50,7 @@ $stmt = $conn->prepare(
      LEFT JOIN sections sec ON sec.section_id = e.section_id
      WHERE email_log.email_log_id = ?
        AND email_log.email_type = 'enrollment_approval'
-     FOR UPDATE"
+     FOR UPDATE OF email_log, e, s"
 );
 if (!$stmt) {
     $conn->rollback();

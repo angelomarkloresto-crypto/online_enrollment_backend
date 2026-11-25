@@ -2,6 +2,7 @@
 include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/student_data_protection.php";
+require_once "../config/student_password.php";
 
 header("Content-Type: application/json");
 ensure_student_data_protection_ready();
@@ -38,7 +39,8 @@ $country = trim((string)($_POST["country"] ?? "Philippines"));
 $zip_code = trim((string)($_POST["zip_code"] ?? ""));
 
 if ($first_name === "" || $last_name === "" || $lrn === "" || $date_of_birth === ""
-    || $sex === "" || !$age || $age < 1 || $cellphone_no === null || $password === "") {
+    || $sex === "" || !$age || $age < 1 || $cellphone_no === null
+    || !student_password_is_valid($password)) {
     http_response_code(400);
     echo json_encode(["success" => false, "message" => "Required student fields are missing."]);
     exit;

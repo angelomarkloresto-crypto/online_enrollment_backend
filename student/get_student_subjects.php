@@ -18,11 +18,13 @@ $sectionQuery = $conn->prepare("
     FROM enrollments
     WHERE student_id = ?
     AND enrollment_status = 'Approved'
+    ORDER BY submitted_at DESC, enrollment_id DESC
     LIMIT 1
 ");
 
 if (!$sectionQuery) {
-    echo json_encode(["success" => false, "message" => "DB error: " . $conn->error]);
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Could not load the student subjects."]);
     exit();
 }
 
@@ -50,7 +52,8 @@ $subjectQuery = $conn->prepare("
 ");
 
 if (!$subjectQuery) {
-    echo json_encode(["success" => false, "message" => "DB error: " . $conn->error]);
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Could not load the student subjects."]);
     exit();
 }
 

@@ -176,7 +176,8 @@ if ($record["enrollment_period_id"] === null) {
                 enrollment_status, rejection_reason, submitted_at, section_id
          FROM enrollments
          WHERE student_id = ? AND enrollment_period_id IS NULL
-           AND school_year <=> ? AND semester <=> ?
+           AND school_year IS NOT DISTINCT FROM ?
+           AND semester IS NOT DISTINCT FROM ?
          ORDER BY submitted_at, enrollment_id"
     );
     if (!$attempts) {

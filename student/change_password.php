@@ -2,6 +2,7 @@
 include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/student_data_protection.php";
+require_once "../config/student_password.php";
 
 header("Content-Type: application/json");
 if ($_SERVER["REQUEST_METHOD"] !== "POST") {
@@ -24,7 +25,7 @@ if ($newPassword !== $confirmPassword) {
     echo json_encode(["success" => false, "message" => "Password confirmation does not match."]);
     exit;
 }
-if (strlen($newPassword) < 8) {
+if (!student_password_is_valid($newPassword)) {
     http_response_code(400);
     echo json_encode(["success" => false, "message" => "Password must be at least 8 characters."]);
     exit;

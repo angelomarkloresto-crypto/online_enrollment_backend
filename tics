@@ -1,0 +1,58 @@
+[1mdiff --git a/admin/admin_login.php b/admin/admin_login.php[m
+[1mindex 93f8b70..9c35e3b 100644[m
+[1m--- a/admin/admin_login.php[m
+[1m+++ b/admin/admin_login.php[m
+[36m@@ -19,11 +19,31 @@[m [mrequire_once "../config/admin_auth.php";[m
+                 exit();[m
+                 [m
+         }[m
+[32m+[m
+[32m+[m[32m        $adminLoginDiagnosticsEnabled = getenv("ADMIN_LOGIN_DIAGNOSTICS") === "true";[m
+[32m+[m[32m        $databaseIdentity = null;[m
+[32m+[m[32m        if ($adminLoginDiagnosticsEnabled) {[m
+[32m+[m[32m            try {[m
+[32m+[m[32m                $identityStmt = $conn->query("SELECT current_user, session_user");[m
+[32m+[m[32m                $databaseIdentity = $identityStmt->fetch_assoc();[m
+[32m+[m[32m                $identityStmt->close();[m
+[32m+[m[32m            } catch (Throwable $exception) {[m
+[32m+[m[32m                $databaseIdentity = null;[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m
+         $stmt = $conn->prepare("SELECT admin_id, email, password FROM admins WHERE email = ?");[m
+         $stmt->bind_param("s", $email);[m
+         $stmt->execute();[m
+         $result = $stmt->get_result();[m
+         if($result->num_rows === 0){[m
+[32m+[m[32m            if ($adminLoginDiagnosticsEnabled) {[m
+[32m+[m[32m                error_log("admin_login_diagnostic " . json_encode([[m
+[32m+[m[32m                    "current_user" => $databaseIdentity["current_user"] ?? "unavailable",[m
+[32m+[m[32m                    "session_user" => $databaseIdentity["session_user"] ?? "unavailable",[m
+[32m+[m[32m                    "row_found" => false[m
+[32m+[m[32m                ], JSON_INVALID_UTF8_SUBSTITUTE));[m
+[32m+[m[32m            }[m
+             echo json_encode([[m
+                 "success" => false,[m
+                 "message" => "Invalid email or password."[m
+[36m@@ -31,7 +51,20 @@[m [mrequire_once "../config/admin_auth.php";[m
+             exit();[m
+         }[m
+         $admin = $result->fetch_assoc();[m
+[31m-        if(!password_verify($password, $admin['password'])){[m
+[32m+[m[32m        $storedPasswordHash = $admin['password'];[m
+[32m+[m[32m        $passwordVerified = password_verify($password, $storedPasswordHash);[m
+[32m+[m[32m        if ($adminLoginDiagnosticsEnabled) {[m
+[32m+[m[32m            $passwordHashInfo = password_get_info($storedPasswordHash);[m
+[32m+[m[32m            error_log("admin_login_diagnostic " . json_encode([[m
+[32m+[m[32m                "current_user" => $databaseIdentity["current_user"] ?? "unavailable",[m
+[32m+[m[32m                "session_user" => $databaseIdentity["session_user"] ?? "unavailable",[m
+[32m+[m[32m                "row_found" => true,[m
+[32m+[m[32m                "password_hash_algorithm" => $passwordHashInfo["algoName"] === "bcrypt" ? "bcrypt" : "other",[m
+[32m+[m[32m                "password_hash_length" => strlen($storedPasswordHash),[m
+[32m+[m[32m                "password_verified" => $passwordVerified[m
+[32m+[m[32m            ], JSON_INVALID_UTF8_SUBSTITUTE));[m
+[32m+[m[32m        }[m
+[32m+[m[32m        if(!$passwordVerified){[m
+             echo json_encode([[m
+                 "success" => false,[m
+                 "message" => "Invalid email or password."[m

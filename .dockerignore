@@ -21,6 +21,7 @@
 /scripts/*
 !/scripts/
 !/scripts/provision_first_admin.php
+!/scripts/cleanup_ocr_temp.php
 /tests/
 /test_images/
 /paddleocr-api-test/

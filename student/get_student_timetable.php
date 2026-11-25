@@ -25,11 +25,13 @@ $enrollment = $conn->prepare("
     LEFT JOIN strands st ON s.strand_id = st.strand_id
     WHERE e.student_id = ?
     AND e.enrollment_status = 'Approved'
+    ORDER BY e.submitted_at DESC, e.enrollment_id DESC
     LIMIT 1
 ");
 
 if (!$enrollment) {
-    echo json_encode(["success" => false, "message" => "DB error: " . $conn->error]);
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Could not load the student timetable."]);
     exit();
 }
 
@@ -67,7 +69,8 @@ $timetable = $conn->prepare("
 ");
 
 if (!$timetable) {
-    echo json_encode(["success" => false, "message" => "DB error: " . $conn->error]);
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Could not load the student timetable."]);
     exit();
 }
 

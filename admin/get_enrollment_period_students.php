@@ -45,8 +45,8 @@ $attemptNumber = $legacy
     ? "(SELECT COUNT(*) FROM enrollments prior
         WHERE prior.student_id = e.student_id
           AND prior.enrollment_period_id IS NULL
-          AND prior.school_year <=> e.school_year
-          AND prior.semester <=> e.semester
+          AND prior.school_year IS NOT DISTINCT FROM e.school_year
+          AND prior.semester IS NOT DISTINCT FROM e.semester
           AND prior.enrollment_id <= e.enrollment_id)"
     : "(SELECT COUNT(*) FROM enrollments prior
         WHERE prior.student_id = e.student_id

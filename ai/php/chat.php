@@ -52,6 +52,7 @@ try {
         } else {
             $studentId = "";
         }
+        session_write_close();
     } elseif ($role === "staff") {
         require_once $baseDir . "/../../config/staff_auth.php";
         staff_start_session();

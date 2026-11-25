@@ -93,7 +93,6 @@ $strandId = $enrollment["strand_id"] === null || $enrollment["strand_id"] === ""
     ? null
     : (int)$enrollment["strand_id"];
 $section = null;
-$capacityReserved = false;
 
 if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !== null) {
     $previousSectionId = (int)$enrollment["section_id"];
@@ -101,6 +100,7 @@ if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !==
         "SELECT section_id, section_name, grade_level, strand_id
          FROM sections
          WHERE section_id = ? AND status = 'active'
+           AND current_capacity < max_capacity
          FOR UPDATE"
     );
     if (!$previousSectionStmt) {
@@ -127,7 +127,6 @@ if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !==
             || (int)$previousSection["strand_id"] === $strandId;
         if ((int)$previousSection["grade_level"] === $gradeLevel && $strandMatches) {
             $section = $previousSection;
-            $capacityReserved = true;
         }
     }
     $previousSectionStmt->close();
@@ -181,30 +180,28 @@ if (!$approve->execute() || $approve->affected_rows !== 1) {
 }
 $approve->close();
 
-if (!$capacityReserved) {
-    $updateCapacity = $conn->prepare(
-        "UPDATE sections
-         SET current_capacity = current_capacity + 1
-         WHERE section_id = ? AND status = 'active' AND current_capacity < max_capacity"
-    );
-    if (!$updateCapacity) {
-        $conn->rollback();
-        http_response_code(500);
-        echo json_encode(["success" => false, "message" => "Enrollment approval could not be completed."]);
-        $conn->close();
-        exit();
-    }
-    $updateCapacity->bind_param("i", $section["section_id"]);
-    $capacityUpdated = $updateCapacity->execute() && $updateCapacity->affected_rows === 1;
-    $updateCapacity->close();
+$updateCapacity = $conn->prepare(
+    "UPDATE sections
+     SET current_capacity = current_capacity + 1
+     WHERE section_id = ? AND status = 'active' AND current_capacity < max_capacity"
+);
+if (!$updateCapacity) {
+    $conn->rollback();
+    http_response_code(500);
+    echo json_encode(["success" => false, "message" => "Enrollment approval could not be completed."]);
+    $conn->close();
+    exit();
+}
+$updateCapacity->bind_param("i", $section["section_id"]);
+$capacityUpdated = $updateCapacity->execute() && $updateCapacity->affected_rows === 1;
+$updateCapacity->close();
 
-    if (!$capacityUpdated) {
-        $conn->rollback();
-        http_response_code(409);
-        echo json_encode(["success" => false, "message" => "The selected section no longer has available capacity."]);
-        $conn->close();
-        exit();
-    }
+if (!$capacityUpdated) {
+    $conn->rollback();
+    http_response_code(409);
+    echo json_encode(["success" => false, "message" => "The selected section no longer has available capacity."]);
+    $conn->close();
+    exit();
 }
 
 $approvedQuery = $conn->prepare(
@@ -227,7 +224,7 @@ $approvedQuery = $conn->prepare(
      INNER JOIN students s ON s.student_id = e.student_id
      LEFT JOIN sections sec ON sec.section_id = e.section_id
      WHERE e.enrollment_id = ? AND e.enrollment_status = 'Approved'
-     FOR UPDATE"
+     FOR UPDATE OF e, s"
 );
 if (!$approvedQuery) {
     $conn->rollback();

@@ -32,6 +32,7 @@
 /scripts/*
 !/scripts/
 !/scripts/provision_first_admin.php
+!/scripts/cleanup_ocr_temp.php
 /test_images/
 /ocr/python/sample.jpg
 /ai/python/test_input.json

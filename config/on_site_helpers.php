@@ -25,6 +25,78 @@ function on_site_boolean_field(array $data, string $field): ?int
     return $value === null ? null : (int)$value;
 }
 
+function on_site_checklist_values(array $data): array
+{
+    $values = [];
+    foreach ([
+        "report_card_front_received",
+        "report_card_back_received",
+        "psa_birth_certificate_received",
+        "good_moral_received"
+    ] as $field) {
+        $value = on_site_boolean_field($data, $field);
+        if (array_key_exists($field, $data) && $value === null) {
+            throw new InvalidArgumentException($field . " must be true or false.");
+        }
+        $values[$field] = $value ?? 0;
+    }
+
+    return $values;
+}
+
+function on_site_find_eligible_enrollment_period(
+    array $periods,
+    array $enrollmentHistory,
+    int $gradeLevel,
+    array $blockedPeriodIds = []
+): ?array {
+    $blocked = [];
+    foreach ($blockedPeriodIds as $periodId) {
+        $periodId = filter_var($periodId, FILTER_VALIDATE_INT);
+        if ($periodId !== false && $periodId > 0) {
+            $blocked[(int)$periodId] = true;
+        }
+    }
+
+    foreach ($periods as $period) {
+        $periodId = filter_var($period["enrollment_period_id"] ?? null, FILTER_VALIDATE_INT);
+        if ($periodId === false || $periodId < 1
+            || isset($blocked[(int)$periodId])
+            || !enrollment_period_date_is_open($period)) {
+            continue;
+        }
+
+        $semester = enrollment_period_submission_semester($period, $gradeLevel);
+        $eligibility = enrollment_period_eligibility(
+            $period,
+            $enrollmentHistory,
+            $gradeLevel,
+            $semester
+        );
+        if ($eligibility["eligible"]) {
+            $period["submission_semester"] = $semester;
+            return $period;
+        }
+    }
+
+    return null;
+}
+
+function on_site_section_matches_strand(array $section, int $gradeLevel, ?int $strandId): bool
+{
+    if ((int)($section["grade_level"] ?? 0) !== $gradeLevel) {
+        return false;
+    }
+
+    if ($gradeLevel < 11) {
+        return true;
+    }
+
+    return $strandId !== null
+        && isset($section["strand_id"])
+        && (int)$section["strand_id"] === $strandId;
+}
+
 function on_site_valid_date(string $date): bool
 {
     $parts = explode("-", $date);

@@ -5,6 +5,8 @@ require_once "../config/student_data_protection.php";
 require_once "../config/on_site_helpers.php";
 require_once "../config/enrollment_periods.php";
 require_once "../config/enrollment_learner_information.php";
+require_once "../config/section_assignment.php";
+require_once "../config/student_password.php";
 
 header("Content-Type: application/json");
 ensure_student_data_protection_ready();
@@ -31,12 +33,8 @@ try {
 
 $lrn = trim((string)($data["lrn"] ?? $data["student_id"] ?? ""));
 $studentType = trim((string)($data["student_type"] ?? ""));
-$periodId = filter_var($data["enrollment_period_id"] ?? null, FILTER_VALIDATE_INT);
 $gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
-$sectionId = filter_var($data["section_id"] ?? null, FILTER_VALIDATE_INT);
 $averageInput = trim((string)($data["average_grade"] ?? ""));
-$schoolYearInput = trim((string)($data["school_year"] ?? ""));
-$semesterInput = trim((string)($data["semester"] ?? ""));
 $strandId = null;
 
 if ($lrn === "" || strlen($lrn) > 50) {
@@ -51,58 +49,46 @@ if (!in_array($studentType, ["New", "Old", "Returning"], true)) {
     $conn->close();
     exit;
 }
-if (!$periodId || $periodId < 1 || !$gradeLevel || $gradeLevel < 7 || $gradeLevel > 12
-    || !$sectionId || $sectionId < 1
+if (!$gradeLevel || $gradeLevel < 7 || $gradeLevel > 12
     || !is_numeric($averageInput) || (float)$averageInput < 0 || (float)$averageInput > 100) {
     http_response_code(400);
-    echo json_encode(["success" => false, "message" => "A valid enrollment_period_id, grade level, section, and average grade are required."]);
+    echo json_encode(["success" => false, "message" => "A valid grade level and average grade are required."]);
     $conn->close();
     exit;
 }
-if (isset($data["strand_id"]) && trim((string)$data["strand_id"]) !== "") {
-    $strandId = filter_var($data["strand_id"], FILTER_VALIDATE_INT);
+if ($gradeLevel >= 11) {
+    $strandId = filter_var($data["strand_id"] ?? null, FILTER_VALIDATE_INT);
     if (!$strandId || $strandId < 1) {
         http_response_code(400);
-        echo json_encode(["success" => false, "message" => "A valid strand_id is required."]);
+        echo json_encode(["success" => false, "message" => "A valid strand_id is required for Senior High School."]);
         $conn->close();
         exit;
     }
 }
 
-$reportFrontReceived = on_site_boolean_field($data, "report_card_front_received");
-$reportBackReceived = on_site_boolean_field($data, "report_card_back_received");
-$birthCertificateReceived = on_site_boolean_field($data, "psa_birth_certificate_received");
-$goodMoralReceived = on_site_boolean_field($data, "good_moral_received");
-$checklistFields = [
-    "report_card_front_received" => $reportFrontReceived,
-    "report_card_back_received" => $reportBackReceived,
-    "psa_birth_certificate_received" => $birthCertificateReceived,
-    "good_moral_received" => $goodMoralReceived
-];
-foreach ($checklistFields as $field => $value) {
-    if (array_key_exists($field, $data) && $value === null) {
-        http_response_code(400);
-        echo json_encode(["success" => false, "message" => "$field must be true or false."]);
-        $conn->close();
-        exit;
-    }
-}
-if ($reportFrontReceived === null || $reportBackReceived === null
-    || ($gradeLevel === 7 && ($birthCertificateReceived === null || $goodMoralReceived === null))) {
+try {
+    $checklist = on_site_checklist_values($data);
+} catch (InvalidArgumentException $exception) {
     http_response_code(400);
-    echo json_encode([
-        "success" => false,
-        "message" => "Report card checklist values are required; Grade 7 also requires birth certificate and good moral checklist values."
-    ]);
+    echo json_encode(["success" => false, "message" => $exception->getMessage()]);
     $conn->close();
     exit;
 }
+$reportFrontReceived = $checklist["report_card_front_received"];
+$reportBackReceived = $checklist["report_card_back_received"];
+$birthCertificateReceived = $checklist["psa_birth_certificate_received"];
+$goodMoralReceived = $checklist["good_moral_received"];
 
 $averageGrade = (float)$averageInput;
 $levelType = $gradeLevel >= 11 ? "SHS" : "JHS";
-$conn->begin_transaction();
+$transactionStarted = false;
 
 try {
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException("Could not start the enrollment transaction.");
+    }
+    $transactionStarted = true;
+
     $lrnLookup = student_lookup_digest("lrn", normalize_student_lrn($lrn));
     $studentLookup = $conn->prepare("SELECT student_id FROM students WHERE lrn_lookup = ? FOR UPDATE");
     if (!$studentLookup) {
@@ -133,7 +119,7 @@ try {
         if ($firstName === "" || strlen($firstName) > 100 || $lastName === "" || strlen($lastName) > 100
             || strlen($middleName) > 100 || strlen($extensionName) > 20
             || !on_site_valid_date($dateOfBirth) || !in_array($sex, ["Male", "Female"], true)
-            || !$age || $age < 1 || $phone === null || $password === "") {
+            || !$age || $age < 1 || $phone === null || !student_password_is_valid($password)) {
             throw new InvalidArgumentException("Required student account fields are missing or invalid.");
         }
         if ($email !== null && normalize_student_email($email) === null) {
@@ -145,15 +131,18 @@ try {
             "SELECT student_id
              FROM students
              WHERE cellphone_lookup = ?
-                OR (? IS NOT NULL AND email_lookup = ?)
+                OR (CAST(? AS BYTEA) IS NOT NULL AND email_lookup = ?)
              LIMIT 1"
         );
         if (!$duplicateCheck) {
             throw new RuntimeException("Could not validate student contact details.");
         }
+        $emailLookupByteaText = $identity["email_lookup"] === null
+            ? null
+            : "\\x" . bin2hex($identity["email_lookup"]);
         $duplicateValues = [
             $identity["cellphone_lookup"],
-            $identity["email_lookup"],
+            $emailLookupByteaText,
             $identity["email_lookup"]
         ];
         student_bind_values($duplicateCheck, $duplicateValues);
@@ -229,54 +218,100 @@ try {
         $createStudent->close();
     }
 
-    $period = load_enrollment_period($conn, $periodId, true);
-    if ($period === null) {
-        throw new InvalidArgumentException("Enrollment period not found.");
-    }
-    if (!enrollment_period_date_is_open($period)) {
-        throw new DomainException("This enrollment period is not open for submissions.");
-    }
-    $schoolYear = (string)$period["school_year"];
-    if ($schoolYearInput !== "" && $schoolYearInput !== $schoolYear) {
-        throw new InvalidArgumentException("The selected school year does not match the enrollment period.");
-    }
-    $semester = $period["coverage"] === "shs_second_semester"
-        ? "2nd sem"
-        : ($gradeLevel >= 11 ? "1st sem" : null);
-    if ($semesterInput !== "" && $semesterInput !== (string)($semester ?? "")) {
-        throw new InvalidArgumentException("The selected semester does not match the enrollment period.");
-    }
-
-    $sectionLookup = $conn->prepare(
-        "SELECT grade_level, strand_id
-         FROM sections
-         WHERE section_id = ? AND status = 'active'
+    $periodQuery = $conn->prepare(
+        "SELECT enrollment_period_id, school_year, coverage, semester, status,
+                opens_at, closes_at
+         FROM enrollment_periods
+         WHERE status = 'Open'
+         ORDER BY school_year DESC, created_at DESC, enrollment_period_id DESC
          FOR UPDATE"
     );
-    if (!$sectionLookup) {
-        throw new RuntimeException("Could not verify the selected section.");
-    }
-    $sectionLookup->bind_param("i", $sectionId);
-    if (!$sectionLookup->execute()) {
-        $sectionLookup->close();
-        throw new RuntimeException("Could not verify the selected section.");
-    }
-    $sectionResult = $sectionLookup->get_result();
-    $section = $sectionResult->fetch_assoc();
-    $sectionLookup->close();
-    if (!$section || (int)$section["grade_level"] !== $gradeLevel) {
-        throw new InvalidArgumentException("The selected section does not belong to the selected grade level.");
-    }
-    if ($section["strand_id"] !== null) {
-        if ($strandId !== null && (int)$section["strand_id"] !== $strandId) {
-            throw new InvalidArgumentException("The selected section does not match the selected strand.");
+    if (!$periodQuery || !$periodQuery->execute()) {
+        if ($periodQuery) {
+            $periodQuery->close();
         }
-        $strandId = (int)$section["strand_id"];
+        throw new RuntimeException("Could not load active enrollment periods.");
     }
+    $openPeriods = [];
+    $periodResult = $periodQuery->get_result();
+    while ($row = $periodResult->fetch_assoc()) {
+        $openPeriods[] = $row;
+    }
+    $periodQuery->close();
+
+    $history = load_student_enrollment_history($conn, $studentId, true);
+    $activePeriodsQuery = $conn->prepare(
+        "SELECT a.enrollment_period_id
+         FROM enrollment_period_applications a
+         INNER JOIN enrollments e ON e.enrollment_id = a.current_enrollment_id
+         WHERE a.student_id = ? AND e.enrollment_status IN ('Pending', 'Approved')
+         FOR UPDATE OF a, e"
+    );
+    if (!$activePeriodsQuery) {
+        throw new RuntimeException("Could not check previous enrollment attempts.");
+    }
+    $activePeriodsQuery->bind_param("i", $studentId);
+    if (!$activePeriodsQuery->execute()) {
+        $activePeriodsQuery->close();
+        throw new RuntimeException("Could not check previous enrollment attempts.");
+    }
+    $blockedPeriodIds = [];
+    $activePeriodsResult = $activePeriodsQuery->get_result();
+    while ($row = $activePeriodsResult->fetch_assoc()) {
+        $blockedPeriodIds[] = (int)$row["enrollment_period_id"];
+    }
+    $activePeriodsQuery->close();
+
+    $period = on_site_find_eligible_enrollment_period(
+        $openPeriods,
+        $history,
+        $gradeLevel,
+        $blockedPeriodIds
+    );
+    if ($period === null) {
+        throw new DomainException("No open enrollment period is eligible for this student and grade level.");
+    }
+    $periodId = (int)$period["enrollment_period_id"];
+    $schoolYear = (string)$period["school_year"];
+    $semester = $period["submission_semester"];
+
+    if ($gradeLevel >= 11) {
+        $strandLookup = $conn->prepare(
+            "SELECT strand_id FROM strands
+             WHERE strand_id = ? AND status = 'active'
+             FOR UPDATE"
+        );
+        if (!$strandLookup) {
+            throw new RuntimeException("Could not validate the selected strand.");
+        }
+        $strandLookup->bind_param("i", $strandId);
+        if (!$strandLookup->execute()) {
+            $strandLookup->close();
+            throw new RuntimeException("Could not validate the selected strand.");
+        }
+        $strandExists = $strandLookup->get_result()->num_rows === 1;
+        $strandLookup->close();
+        if (!$strandExists) {
+            throw new InvalidArgumentException("The selected strand is not active.");
+        }
+    }
+
+    try {
+        $section = find_heterogeneous_section($conn, $gradeLevel, $strandId, true);
+    } catch (RuntimeException $exception) {
+        throw new RuntimeException("Could not assign an available section.");
+    }
+    if ($section === null) {
+        throw new DomainException("No available section exists for this grade level and strand.");
+    }
+    if (!on_site_section_matches_strand($section, $gradeLevel, $strandId)) {
+        throw new DomainException("No available section exists for this grade level and strand.");
+    }
+    $sectionId = (int)$section["section_id"];
 
     $eligibility = enrollment_period_eligibility(
         $period,
-        load_student_enrollment_history($conn, $studentId, true),
+        $history,
         $gradeLevel,
         $semester
     );
@@ -323,7 +358,7 @@ try {
              pwd_specification_nonce, pwd_specification_tag, is_4ps_beneficiary,
              four_ps_household_id_ciphertext, four_ps_household_id_nonce,
              four_ps_household_id_tag)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', 'Pending', 'on_site',
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', 'Approved', 'on_site',
                  ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     if (!$insertEnrollment) {
@@ -407,23 +442,44 @@ try {
     }
     $insertChecklist->close();
 
+    $updateCapacity = $conn->prepare(
+        "UPDATE sections
+         SET current_capacity = current_capacity + 1
+         WHERE section_id = ? AND status = 'active' AND current_capacity < max_capacity"
+    );
+    if (!$updateCapacity) {
+        throw new RuntimeException("Could not update section capacity.");
+    }
+    $updateCapacity->bind_param("i", $sectionId);
+    $capacityUpdated = $updateCapacity->execute() && $updateCapacity->affected_rows === 1;
+    $updateCapacity->close();
+    if (!$capacityUpdated) {
+        throw new DomainException("The assigned section no longer has available capacity.");
+    }
+
     if (!$conn->commit()) {
         throw new RuntimeException("Could not commit the enrollment.");
     }
 } catch (InvalidArgumentException $exception) {
-    $conn->rollback();
+    if ($transactionStarted && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
     http_response_code(400);
     echo json_encode(["success" => false, "message" => $exception->getMessage()]);
     $conn->close();
     exit;
 } catch (DomainException $exception) {
-    $conn->rollback();
+    if ($transactionStarted && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
     http_response_code(409);
     echo json_encode(["success" => false, "message" => $exception->getMessage()]);
     $conn->close();
     exit;
 } catch (Throwable $exception) {
-    $conn->rollback();
+    if ($transactionStarted && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
     if (is_enrollment_period_trigger_exception($exception)) {
         http_response_code(409);
         echo json_encode([
@@ -433,7 +489,11 @@ try {
         $conn->close();
         exit;
     }
-    error_log("On-site enrollment failed: " . $exception->getMessage());
+    $errorCode = (string)$exception->getCode();
+    if (preg_match('/\A[A-Z0-9]{5}\z/', $errorCode) !== 1) {
+        $errorCode = "unclassified";
+    }
+    error_log("On-site enrollment failed; exception=" . get_class($exception) . "; code=" . $errorCode);
     http_response_code(500);
     echo json_encode(["success" => false, "message" => "On-site enrollment could not be completed."]);
     $conn->close();
@@ -444,10 +504,12 @@ $conn->close();
 http_response_code(201);
 echo json_encode([
     "success" => true,
-    "message" => "On-site enrollment submitted and is pending approval.",
+    "message" => "On-site enrollment saved and approved.",
     "enrollment_id" => $enrollmentId,
     "lrn" => $lrn,
-    "enrollment_status" => "Pending",
+    "enrollment_period_id" => $periodId,
+    "section_id" => $sectionId,
+    "enrollment_status" => "Approved",
     "enrollment_mode" => "on_site"
 ]);
 ?>

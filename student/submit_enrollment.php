@@ -39,7 +39,6 @@ $gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
 $sectionId = filter_var($data["section_id"] ?? null, FILTER_VALIDATE_INT);
 $averageInput = trim((string)($data["average_grade"] ?? ""));
 $studentTypeRaw = trim((string)($data["student_type"] ?? ""));
-$semesterInput = trim((string)($data["semester"] ?? ""));
 $strandId = null;
 if (isset($data["strand_id"]) && trim((string)$data["strand_id"]) !== "") {
     $strandId = filter_var($data["strand_id"], FILTER_VALIDATE_INT);
@@ -189,12 +188,7 @@ try {
     if (!enrollment_period_date_is_open($period)) {
         throw new DomainException("This enrollment period is not open for submissions.");
     }
-    $semester = $period["coverage"] === "shs_second_semester"
-        ? "2nd sem"
-        : ($gradeLevel >= 11 ? "1st sem" : null);
-    if ($semesterInput !== (string)($semester ?? "")) {
-        throw new InvalidArgumentException("The selected semester does not match the enrollment period.");
-    }
+    $semester = enrollment_period_submission_semester($period, $gradeLevel);
 
     $sectionCheck = $conn->prepare(
         "SELECT grade_level, strand_id

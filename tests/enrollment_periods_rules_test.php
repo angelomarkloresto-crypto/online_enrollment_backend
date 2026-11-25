@@ -19,12 +19,68 @@ $secondSemesterPeriod = [
     "coverage" => "shs_second_semester",
     "status" => "Open"
 ];
+assert_period_rule(
+    enrollment_period_submission_semester($regularPeriod, 11) === "1st sem",
+    "All-grade Grade 11 submissions use the first semester."
+);
+assert_period_rule(
+    enrollment_period_submission_semester($secondSemesterPeriod, 11) === "2nd sem",
+    "SHS second-semester submissions keep their required semester."
+);
 
 $result = enrollment_period_eligibility($regularPeriod, [], 7, null);
 assert_period_rule($result["eligible"], "A student without approved history may enroll in Grade 7.");
 assert_period_rule(
     !enrollment_period_eligibility($regularPeriod, [], 8, null)["eligible"],
     "A student without approved history may not choose a higher grade."
+);
+
+$openGradeSevenPeriod = [
+    "enrollment_period_id" => 4,
+    "school_year" => "2026-2027",
+    "coverage" => "all_grade_levels",
+    "semester" => "1st sem",
+    "status" => "Open",
+    "opens_at" => null,
+    "closes_at" => null
+];
+$gradeSevenEligibility = enrollment_period_eligibility(
+    $openGradeSevenPeriod,
+    [],
+    7,
+    enrollment_period_submission_semester($openGradeSevenPeriod, 7)
+);
+assert_period_rule(
+    enrollment_period_date_is_open($openGradeSevenPeriod)
+        && $gradeSevenEligibility["eligible"]
+        && $gradeSevenEligibility["grade_level"] === 7
+        && $gradeSevenEligibility["semester"] === null
+        && enrollment_period_submission_semester($openGradeSevenPeriod, 7) === null,
+    "An Open 2026-2027 all-grade period with null dates accepts eligible Grade 7 without a semester."
+);
+assert_period_rule(
+    enrollment_period_submission_semester($openGradeSevenPeriod, 7) === null,
+    "Grade 7 submission semantics are derived from coverage and grade, not the period's display semester."
+);
+$submissionSource = file_get_contents(__DIR__ . "/../student/submit_enrollment.php");
+assert_period_rule(
+    is_string($submissionSource)
+        && strpos(
+            $submissionSource,
+            '$semester = enrollment_period_submission_semester($period, $gradeLevel);'
+        ) !== false
+        && strpos($submissionSource, '$semesterInput') === false,
+    "Final submission derives the semester from server-validated period data instead of rejecting its display label."
+);
+assert_period_rule(
+    !enrollment_period_eligibility($openGradeSevenPeriod, [], 8, null)["eligible"],
+    "An otherwise open all-grade period rejects an ineligible Grade 8 selection."
+);
+$closedGradeSevenPeriod = $openGradeSevenPeriod;
+$closedGradeSevenPeriod["status"] = "Closed";
+assert_period_rule(
+    !enrollment_period_date_is_open($closedGradeSevenPeriod),
+    "A closed period remains unavailable even when its dates are null."
 );
 
 $priorGradeSeven = [[

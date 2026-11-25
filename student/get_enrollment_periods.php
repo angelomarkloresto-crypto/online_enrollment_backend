@@ -72,9 +72,7 @@ while ($period = $result->fetch_assoc()) {
     if (enrollment_period_date_is_open($period)) {
         $grades = $period["coverage"] === "shs_second_semester" ? [11, 12] : range(7, 12);
         foreach ($grades as $grade) {
-            $semester = $period["coverage"] === "shs_second_semester"
-                ? "2nd sem"
-                : ($grade >= 11 ? "1st sem" : null);
+            $semester = enrollment_period_submission_semester($period, $grade);
             $candidate = enrollment_period_eligibility($period, $history, $grade, $semester);
             if ($candidate["eligible"]) {
                 $eligibleResult = $candidate;

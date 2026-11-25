@@ -132,6 +132,14 @@ function enrollment_period_date_is_open(array $period, ?DateTimeImmutable $now =
     return true;
 }
 
+function enrollment_period_submission_semester(array $period, int $gradeLevel): ?string
+{
+    if (($period["coverage"] ?? null) === "shs_second_semester") {
+        return "2nd sem";
+    }
+    return $gradeLevel >= 11 ? "1st sem" : null;
+}
+
 function enrollment_period_eligibility(
     array $period,
     array $enrollmentHistory,

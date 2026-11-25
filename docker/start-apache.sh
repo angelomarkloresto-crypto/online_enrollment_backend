@@ -59,5 +59,6 @@ if ! apache2ctl configtest; then
     exit 1
 fi
 
+"${NODE_BINARY:-node}" --version >&2
 echo "Starting Apache in the foreground on PORT=${port}." >&2
 exec apache2-foreground

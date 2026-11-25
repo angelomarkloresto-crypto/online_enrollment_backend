@@ -34,6 +34,7 @@ async function performOcr() {
     httpStatus: null,
     providerCode: null,
     networkCode: null,
+    timeoutKind: null,
     requestPhase: null,
     retryCount: 0,
   };
@@ -124,6 +125,7 @@ async function performOcr() {
       http_status: upstreamDiagnostics.httpStatus,
       provider_code: upstreamDiagnostics.providerCode,
       network_code: upstreamDiagnostics.networkCode,
+      timeout_kind: upstreamDiagnostics.timeoutKind,
       request_phase: upstreamDiagnostics.requestPhase,
       retry_count: upstreamDiagnostics.retryCount,
     };

@@ -274,6 +274,20 @@ export function classifyPaddleOcrFailure(error, metadata = {}) {
     NETWORK_ERROR_CODES.has(metadata.networkCode)
       ? metadata.networkCode
       : findNetworkCode(error);
+  let timeoutKind = null;
+  if (name === "PollTimeoutError") {
+    timeoutKind = "poll_timeout";
+  } else if (networkCode === "UND_ERR_CONNECT_TIMEOUT") {
+    timeoutKind = "connection_timeout";
+  } else if (
+    name === "RequestTimeoutError" ||
+    networkCode === "UND_ERR_BODY_TIMEOUT" ||
+    networkCode === "UND_ERR_HEADERS_TIMEOUT"
+  ) {
+    timeoutKind = "request_timeout";
+  } else if (networkCode !== null && TIMEOUT_ERROR_CODES.has(networkCode)) {
+    timeoutKind = "network_timeout";
+  }
 
   let category = "provider_error";
   if (
@@ -313,5 +327,6 @@ export function classifyPaddleOcrFailure(error, metadata = {}) {
     httpStatus: status,
     providerCode,
     networkCode,
+    timeoutKind,
   };
 }

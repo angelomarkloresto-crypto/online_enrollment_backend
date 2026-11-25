@@ -33,6 +33,7 @@ test("classifies authentication responses by exact status", () => {
         httpStatus: status,
         providerCode: null,
         networkCode: null,
+        timeoutKind: null,
       },
     );
   }
@@ -50,32 +51,50 @@ test("classifies invalid requests, rate limits, and provider 5xx responses", () 
     "rate_limited",
   );
   for (const status of [500, 503, 504]) {
-    assert.equal(
-      classifyPaddleOcrFailure({}, { httpStatus: status }).category,
-      "provider_error",
+    const providerError = classifyPaddleOcrFailure(
+      {},
+      { httpStatus: status },
     );
+    assert.equal(providerError.category, "provider_error");
+    assert.equal(providerError.timeoutKind, null);
   }
 });
 
 test("classifies SDK and network timeouts separately from network failures", () => {
-  assert.equal(
-    classifyPaddleOcrFailure({ name: "RequestTimeoutError" }).category,
-    "upstream_timeout",
+  const requestTimeout = classifyPaddleOcrFailure({
+    name: "RequestTimeoutError",
+  });
+  assert.equal(requestTimeout.category, "upstream_timeout");
+  assert.equal(requestTimeout.timeoutKind, "request_timeout");
+
+  const pollTimeout = classifyPaddleOcrFailure({ name: "PollTimeoutError" });
+  assert.equal(pollTimeout.category, "upstream_timeout");
+  assert.equal(pollTimeout.timeoutKind, "poll_timeout");
+
+  const callerAbort = classifyPaddleOcrFailure({ name: "AbortError" });
+  assert.equal(callerAbort.timeoutKind, null);
+
+  const connectionTimeout = classifyPaddleOcrFailure(
+    { name: "NetworkError" },
+    { networkCode: "UND_ERR_CONNECT_TIMEOUT" },
   );
-  assert.equal(
-    classifyPaddleOcrFailure(
-      { name: "NetworkError" },
-      { networkCode: "ETIMEDOUT" },
-    ).category,
-    "upstream_timeout",
+  assert.equal(connectionTimeout.category, "upstream_timeout");
+  assert.equal(connectionTimeout.timeoutKind, "connection_timeout");
+
+  const networkTimeout = classifyPaddleOcrFailure(
+    { name: "NetworkError" },
+    { networkCode: "ETIMEDOUT" },
   );
-  assert.equal(
-    classifyPaddleOcrFailure(
-      { name: "NetworkError" },
-      { networkCode: "UND_ERR_CONNECT_TIMEOUT" },
-    ).category,
-    "upstream_timeout",
+  assert.equal(networkTimeout.category, "upstream_timeout");
+  assert.equal(networkTimeout.timeoutKind, "network_timeout");
+
+  const headerTimeout = classifyPaddleOcrFailure(
+    { name: "NetworkError" },
+    { networkCode: "UND_ERR_HEADERS_TIMEOUT" },
   );
+  assert.equal(headerTimeout.category, "upstream_timeout");
+  assert.equal(headerTimeout.timeoutKind, "request_timeout");
+
   assert.equal(
     classifyPaddleOcrFailure(
       { name: "NetworkError" },
@@ -424,6 +443,7 @@ test("rejects unsafe provider and network metadata", () => {
       httpStatus: 200,
       providerCode: null,
       networkCode: null,
+      timeoutKind: null,
     },
   );
 });

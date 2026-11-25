@@ -632,6 +632,9 @@ if (!$evaluation["success"]) {
     $httpStatus = $evaluation["http_status"] ?? null;
     $providerCode = $evaluation["provider_code"] ?? null;
     $networkCode = $evaluation["network_code"] ?? null;
+    $timeoutKind = paddleocr_safe_timeout_kind(
+        $evaluation["timeout_kind"] ?? null
+    );
     $requestPhase = $evaluation["request_phase"] ?? null;
     $retryCount = $evaluation["retry_count"] ?? null;
     error_log(
@@ -643,6 +646,7 @@ if (!$evaluation["success"]) {
         . " http_status=" . (is_int($httpStatus) ? (string)$httpStatus : "none")
         . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
         . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
+        . " timeout_kind=" . ($timeoutKind ?? "none")
         . " request_phase=" . (is_string($requestPhase) ? $requestPhase : "none")
         . " retry_count=" . (is_int($retryCount) ? (string)$retryCount : "none")
     );

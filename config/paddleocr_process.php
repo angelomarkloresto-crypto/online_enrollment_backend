@@ -95,6 +95,21 @@ function paddleocr_safe_request_phase(mixed $phase): ?string
         : null;
 }
 
+function paddleocr_safe_timeout_kind(mixed $kind): ?string
+{
+    $allowedKinds = [
+        "connection_timeout",
+        "network_timeout",
+        "poll_timeout",
+        "process_timeout",
+        "request_timeout"
+    ];
+
+    return is_string($kind) && in_array($kind, $allowedKinds, true)
+        ? $kind
+        : null;
+}
+
 function paddleocr_node_failure_diagnostics(array $payload): array
 {
     return [
@@ -106,6 +121,9 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null
+        ),
+        "timeout_kind" => paddleocr_safe_timeout_kind(
+            $payload["timeout_kind"] ?? null
         ),
         "request_phase" => paddleocr_safe_request_phase(
             $payload["request_phase"] ?? null
@@ -340,7 +358,11 @@ function paddleocr_evaluate_node_process(array $execution): array
         return ["success" => false, "category" => "process_start_failed"];
     }
     if (($execution["timed_out"] ?? false) === true) {
-        return ["success" => false, "category" => "process_timeout"];
+        return [
+            "success" => false,
+            "category" => "process_timeout",
+            "timeout_kind" => "process_timeout"
+        ];
     }
 
     $stdout = $execution["stdout"] ?? null;

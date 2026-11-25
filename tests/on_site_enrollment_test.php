@@ -148,6 +148,19 @@ assert_on_site_enrollment(
     "Physical checklist persistence must not log exception details containing student data."
 );
 
+assert_on_site_enrollment(
+    strpos($endpoint, '"school_year" => $schoolYear') !== false,
+    "On-Site responses must confirm the enrollment period school year."
+);
+
+$periodEndpoint = file_get_contents(__DIR__ . "/../staff/get_on_site_enrollment_period.php");
+assert_on_site_enrollment(
+    is_string($periodEndpoint)
+        && strpos($periodEndpoint, "enrollment_period_date_is_open(\$period)") !== false
+        && strpos($periodEndpoint, '"active_period" => $periods[0] ?? null') !== false,
+    "Staff must be able to load the same currently open enrollment periods as the online flow."
+);
+
 $onlineSubmission = file_get_contents(__DIR__ . "/../student/submit_enrollment.php");
 assert_on_site_enrollment(
     is_string($onlineSubmission)

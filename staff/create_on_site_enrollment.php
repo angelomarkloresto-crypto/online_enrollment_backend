@@ -508,6 +508,8 @@ echo json_encode([
     "enrollment_id" => $enrollmentId,
     "lrn" => $lrn,
     "enrollment_period_id" => $periodId,
+    "school_year" => $schoolYear,
+    "semester" => $semester,
     "section_id" => $sectionId,
     "enrollment_status" => "Approved",
     "enrollment_mode" => "on_site"

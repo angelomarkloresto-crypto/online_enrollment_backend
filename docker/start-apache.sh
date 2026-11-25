@@ -16,7 +16,7 @@ fi
 mkdir -p /var/www/html/uploads
 chown www-data:www-data /var/www/html/uploads
 
-sed -ri "s/^Listen [0-9]+$/Listen ${port}/" /etc/apache2/ports.conf
+sed -ri "s/^([[:space:]]*Listen[[:space:]]+)[0-9]+([[:space:]]+.*)?$/\1${port}\2/" /etc/apache2/ports.conf
 sed -ri "s/<VirtualHost \*:[0-9]+>/<VirtualHost *:${port}>/" \
     /etc/apache2/sites-available/000-default.conf
 

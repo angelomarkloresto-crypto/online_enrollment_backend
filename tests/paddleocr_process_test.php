@@ -123,10 +123,16 @@ $safeFailurePayload = [
     "error_category" => "authentication_error",
     "http_status" => 403,
     "provider_code" => 12004,
-    "network_code" => "ENOTFOUND",
+    "network_code" => "UND_ERR_SOCKET",
     "timeout_kind" => "request_timeout",
     "request_phase" => "job_submission",
-    "retry_count" => 1
+    "retry_count" => 1,
+    "network_error_name" => "TypeError",
+    "network_error_code" => null,
+    "network_error_message" => "fetch failed",
+    "network_cause_name" => "SocketError",
+    "network_cause_code" => "UND_ERR_SOCKET",
+    "network_cause_message" => "other side closed"
 ];
 $safeFailureExecution = [
     "started" => true,
@@ -142,7 +148,13 @@ assert_paddleocr_process(
     $safeFailureEvaluation["category"] === "authentication_error"
         && $safeFailureEvaluation["http_status"] === 403
         && $safeFailureEvaluation["provider_code"] === 12004
-        && $safeFailureEvaluation["network_code"] === "ENOTFOUND"
+        && $safeFailureEvaluation["network_code"] === "UND_ERR_SOCKET"
+        && $safeFailureEvaluation["network_error_name"] === "TypeError"
+        && $safeFailureEvaluation["network_error_code"] === null
+        && $safeFailureEvaluation["network_error_message"] === "fetch failed"
+        && $safeFailureEvaluation["network_cause_name"] === "SocketError"
+        && $safeFailureEvaluation["network_cause_code"] === "UND_ERR_SOCKET"
+        && $safeFailureEvaluation["network_cause_message"] === "other side closed"
         && $safeFailureEvaluation["timeout_kind"] === "request_timeout"
         && $safeFailureEvaluation["request_phase"] === "job_submission"
         && $safeFailureEvaluation["retry_count"] === 1,
@@ -153,6 +165,12 @@ $unsafeFailurePayload = $safeFailurePayload;
 $unsafeFailurePayload["http_status"] = 999;
 $unsafeFailurePayload["provider_code"] = "secret-token-value";
 $unsafeFailurePayload["network_code"] = "raw provider failure response";
+$unsafeFailurePayload["network_error_name"] = "Bearer secret-token-value";
+$unsafeFailurePayload["network_error_code"] = "raw provider failure response";
+$unsafeFailurePayload["network_error_message"] = "uploaded document content";
+$unsafeFailurePayload["network_cause_name"] = "https://private-host.invalid";
+$unsafeFailurePayload["network_cause_code"] = "Authorization: secret";
+$unsafeFailurePayload["network_cause_message"] = "document secret";
 $unsafeFailurePayload["timeout_kind"] = "raw provider failure detail";
 $unsafeFailurePayload["request_phase"] = "https://private-host.invalid";
 $unsafeFailurePayload["retry_count"] = -1;
@@ -164,6 +182,12 @@ assert_paddleocr_process(
     $unsafeFailureEvaluation["http_status"] === null
         && $unsafeFailureEvaluation["provider_code"] === null
         && $unsafeFailureEvaluation["network_code"] === null
+        && $unsafeFailureEvaluation["network_error_name"] === null
+        && $unsafeFailureEvaluation["network_error_code"] === null
+        && $unsafeFailureEvaluation["network_error_message"] === null
+        && $unsafeFailureEvaluation["network_cause_name"] === null
+        && $unsafeFailureEvaluation["network_cause_code"] === null
+        && $unsafeFailureEvaluation["network_cause_message"] === null
         && $unsafeFailureEvaluation["timeout_kind"] === null
         && $unsafeFailureEvaluation["request_phase"] === null
         && $unsafeFailureEvaluation["retry_count"] === null

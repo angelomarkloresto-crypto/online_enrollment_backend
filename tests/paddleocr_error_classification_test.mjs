@@ -142,6 +142,12 @@ test("retries idempotent GETs after connection timeouts and socket resets", asyn
       networkCode: null,
       requestPhase: "job_poll",
       retryCount: 1,
+      errorName: null,
+      errorCode: null,
+      errorMessage: null,
+      causeName: null,
+      causeCode: null,
+      causeMessage: null,
     });
     assert.equal(
       JSON.stringify(tracker.diagnostics).includes("private socket detail"),
@@ -178,6 +184,12 @@ test("exhausts bounded retries for a failing GET", async () => {
     networkCode: "UND_ERR_CONNECT_TIMEOUT",
     requestPhase: "job_poll",
     retryCount: 2,
+    errorName: "Error",
+    errorCode: "UND_ERR_CONNECT_TIMEOUT",
+    errorMessage: "unrecognized network failure",
+    causeName: null,
+    causeCode: null,
+    causeMessage: null,
   });
   assert.equal(
     JSON.stringify(tracker.diagnostics).includes("private connect detail"),
@@ -339,6 +351,75 @@ test("does not retry an ambiguous POST socket reset or provider HTTP error", asy
   assert.equal(providerTracker.diagnostics.retryCount, 0);
 });
 
+test("captures safe nested socket failure details without retrying job submission", async () => {
+  const secret = "document-or-token-secret";
+  const socketError = Object.assign(new Error(`other side closed ${secret}`), {
+    name: "SocketError",
+    code: "UND_ERR_SOCKET",
+  });
+  const fetchError = new TypeError("fetch failed", { cause: socketError });
+  let attempts = 0;
+  const tracker = createPaddleOcrFetchTracker(async () => {
+    attempts += 1;
+    throw fetchError;
+  }, { sleep: async () => assert.fail("An ambiguous socket failure must not retry.") });
+
+  await assert.rejects(
+    tracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
+      { method: "POST", body: new FormData() },
+    ),
+  );
+
+  assert.equal(attempts, 1);
+  assert.deepEqual(tracker.diagnostics, {
+    httpStatus: null,
+    providerCode: null,
+    networkCode: "UND_ERR_SOCKET",
+    requestPhase: "job_submission",
+    retryCount: 0,
+    errorName: "TypeError",
+    errorCode: null,
+    errorMessage: "fetch failed",
+    causeName: "SocketError",
+    causeCode: "UND_ERR_SOCKET",
+    causeMessage: "unrecognized network failure",
+  });
+  assert.equal(JSON.stringify(tracker.diagnostics).includes(secret), false);
+});
+
+test("records a connect-timeout retry followed by an ambiguous socket failure", async () => {
+  const socketError = Object.assign(new Error("other side closed"), {
+    name: "SocketError",
+    code: "UND_ERR_SOCKET",
+  });
+  let attempts = 0;
+  const tracker = createPaddleOcrFetchTracker(async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw Object.assign(new Error("Connect Timeout Error"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      });
+    }
+    throw new TypeError("fetch failed", { cause: socketError });
+  }, { sleep: async () => {} });
+
+  await assert.rejects(
+    tracker.fetch(
+      "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
+      { method: "POST", body: new FormData() },
+    ),
+  );
+
+  assert.equal(attempts, 2);
+  assert.equal(tracker.diagnostics.retryCount, 1);
+  assert.equal(tracker.diagnostics.networkCode, "UND_ERR_SOCKET");
+  assert.equal(tracker.diagnostics.requestPhase, "job_submission");
+  assert.equal(tracker.diagnostics.errorMessage, "fetch failed");
+  assert.equal(tracker.diagnostics.causeCode, "UND_ERR_SOCKET");
+  assert.equal(tracker.diagnostics.causeMessage, "other side closed");
+});
+
 test("captures only safe status and numeric provider codes from HTTP responses", async () => {
   const secret = "never-log-this-token-or-provider-body";
   const tracker = createPaddleOcrFetchTracker(async () =>
@@ -366,6 +447,12 @@ test("captures only safe status and numeric provider codes from HTTP responses",
     networkCode: null,
     requestPhase: "result_download",
     retryCount: 0,
+    errorName: null,
+    errorCode: null,
+    errorMessage: null,
+    causeName: null,
+    causeCode: null,
+    causeMessage: null,
   });
   assert.equal(classified.category, "authentication_error");
   assert.equal(JSON.stringify(classified).includes(secret), false);
@@ -423,6 +510,12 @@ test("sanitizes network failures and never retains exception messages", async ()
     networkCode: "ENOTFOUND",
     requestPhase: "result_download",
     retryCount: 0,
+    errorName: "Error",
+    errorCode: "ENOTFOUND",
+    errorMessage: "unrecognized network failure",
+    causeName: null,
+    causeCode: null,
+    causeMessage: null,
   });
   assert.equal(classified.category, "network_error");
   assert.equal(JSON.stringify(classified).includes(secret), false);

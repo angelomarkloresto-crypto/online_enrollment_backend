@@ -81,6 +81,50 @@ function paddleocr_safe_network_code(mixed $code): ?string
         : null;
 }
 
+function paddleocr_safe_error_name(mixed $name): ?string
+{
+    return is_string($name)
+        && preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/', $name) === 1
+            ? $name
+            : null;
+}
+
+function paddleocr_safe_error_message(mixed $message): ?string
+{
+    $allowedMessages = [
+        "fetch failed",
+        "other side closed",
+        "socket hang up",
+        "connect timeout error",
+        "headers timeout error",
+        "body timeout error",
+        "certificate has expired",
+        "self-signed certificate",
+        "unable to verify the first certificate",
+        "TLS connection ended before establishment",
+        "connect ECONNRESET",
+        "connect ECONNREFUSED",
+        "connect ETIMEDOUT",
+        "connect EPIPE",
+        "read ECONNRESET",
+        "read ECONNREFUSED",
+        "read ETIMEDOUT",
+        "read EPIPE",
+        "write ECONNRESET",
+        "write ECONNREFUSED",
+        "write ETIMEDOUT",
+        "write EPIPE",
+        "getaddrinfo EAI_AGAIN",
+        "getaddrinfo ENODATA",
+        "getaddrinfo ENOTFOUND",
+        "unrecognized network failure"
+    ];
+
+    return is_string($message) && in_array($message, $allowedMessages, true)
+        ? $message
+        : null;
+}
+
 function paddleocr_safe_request_phase(mixed $phase): ?string
 {
     $allowedPhases = [
@@ -121,6 +165,24 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null
+        ),
+        "network_error_name" => paddleocr_safe_error_name(
+            $payload["network_error_name"] ?? null
+        ),
+        "network_error_code" => paddleocr_safe_network_code(
+            $payload["network_error_code"] ?? null
+        ),
+        "network_error_message" => paddleocr_safe_error_message(
+            $payload["network_error_message"] ?? null
+        ),
+        "network_cause_name" => paddleocr_safe_error_name(
+            $payload["network_cause_name"] ?? null
+        ),
+        "network_cause_code" => paddleocr_safe_network_code(
+            $payload["network_cause_code"] ?? null
+        ),
+        "network_cause_message" => paddleocr_safe_error_message(
+            $payload["network_cause_message"] ?? null
         ),
         "timeout_kind" => paddleocr_safe_timeout_kind(
             $payload["timeout_kind"] ?? null

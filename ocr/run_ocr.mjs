@@ -37,6 +37,12 @@ async function performOcr() {
     timeoutKind: null,
     requestPhase: null,
     retryCount: 0,
+    errorName: null,
+    errorCode: null,
+    errorMessage: null,
+    causeName: null,
+    causeCode: null,
+    causeMessage: null,
   };
   const fetchTracker = createPaddleOcrFetchTracker();
 
@@ -101,6 +107,12 @@ async function performOcr() {
       upstreamDiagnostics.requestPhase =
         fetchTracker.diagnostics.requestPhase;
       upstreamDiagnostics.retryCount = fetchTracker.diagnostics.retryCount;
+      upstreamDiagnostics.errorName = fetchTracker.diagnostics.errorName;
+      upstreamDiagnostics.errorCode = fetchTracker.diagnostics.errorCode;
+      upstreamDiagnostics.errorMessage = fetchTracker.diagnostics.errorMessage;
+      upstreamDiagnostics.causeName = fetchTracker.diagnostics.causeName;
+      upstreamDiagnostics.causeCode = fetchTracker.diagnostics.causeCode;
+      upstreamDiagnostics.causeMessage = fetchTracker.diagnostics.causeMessage;
       errorCategory = upstreamDiagnostics.category;
     } else {
       errorCategory = failureCategory(error);
@@ -128,6 +140,12 @@ async function performOcr() {
       timeout_kind: upstreamDiagnostics.timeoutKind,
       request_phase: upstreamDiagnostics.requestPhase,
       retry_count: upstreamDiagnostics.retryCount,
+      network_error_name: upstreamDiagnostics.errorName,
+      network_error_code: upstreamDiagnostics.errorCode,
+      network_error_message: upstreamDiagnostics.errorMessage,
+      network_cause_name: upstreamDiagnostics.causeName,
+      network_cause_code: upstreamDiagnostics.causeCode,
+      network_cause_message: upstreamDiagnostics.causeMessage,
     };
   }
 

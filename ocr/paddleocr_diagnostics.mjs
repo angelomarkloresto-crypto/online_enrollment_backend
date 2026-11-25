@@ -186,6 +186,74 @@ function findNetworkCode(error) {
   return null;
 }
 
+function safeErrorName(error) {
+  return typeof error?.name === "string" &&
+    /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name)
+    ? error.name
+    : null;
+}
+
+function safeErrorCode(error) {
+  return typeof error?.code === "string" &&
+    NETWORK_ERROR_CODES.has(error.code)
+    ? error.code
+    : null;
+}
+
+function safeErrorMessage(error) {
+  if (typeof error?.message !== "string") {
+    return null;
+  }
+
+  const message = error.message.trim();
+  const lowerMessage = message.toLowerCase();
+  if (lowerMessage === "fetch failed") return "fetch failed";
+  if (lowerMessage === "other side closed") return "other side closed";
+  if (lowerMessage === "socket hang up") return "socket hang up";
+  if (lowerMessage === "connect timeout error") return "connect timeout error";
+  if (lowerMessage === "headers timeout error") return "headers timeout error";
+  if (lowerMessage === "body timeout error") return "body timeout error";
+  if (lowerMessage === "certificate has expired") return "certificate has expired";
+  if (lowerMessage === "self-signed certificate") return "self-signed certificate";
+  if (lowerMessage === "unable to verify the first certificate") {
+    return "unable to verify the first certificate";
+  }
+  if (
+    lowerMessage ===
+    "client network socket disconnected before secure tls connection was established"
+  ) {
+    return "TLS connection ended before establishment";
+  }
+
+  const operationError = message.match(
+    /^(connect|read|write) (ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)$/i,
+  );
+  if (operationError) {
+    return `${operationError[1].toLowerCase()} ${operationError[2].toUpperCase()}`;
+  }
+
+  const dnsError = message.match(
+    /^getaddrinfo (EAI_AGAIN|ENODATA|ENOTFOUND)(?:\s+.*)?$/i,
+  );
+  if (dnsError) {
+    return `getaddrinfo ${dnsError[1].toUpperCase()}`;
+  }
+
+  return "unrecognized network failure";
+}
+
+function safeNetworkErrorDetails(error) {
+  const cause = error?.cause;
+  return {
+    errorName: safeErrorName(error),
+    errorCode: safeErrorCode(error),
+    errorMessage: safeErrorMessage(error),
+    causeName: safeErrorName(cause),
+    causeCode: safeErrorCode(cause),
+    causeMessage: safeErrorMessage(cause),
+  };
+}
+
 export function createPaddleOcrFetchTracker(
   fetchImplementation = fetch,
   { sleep = waitBeforeRetry } = {},
@@ -196,6 +264,12 @@ export function createPaddleOcrFetchTracker(
     networkCode: null,
     requestPhase: null,
     retryCount: 0,
+    errorName: null,
+    errorCode: null,
+    errorMessage: null,
+    causeName: null,
+    causeCode: null,
+    causeMessage: null,
   };
 
   const trackedFetch = async (input, init) => {
@@ -219,6 +293,14 @@ export function createPaddleOcrFetchTracker(
             : { ...init, body: bodyFactory() };
         const response = await fetchImplementation(input, requestInit);
         diagnostics.networkCode = null;
+        Object.assign(diagnostics, {
+          errorName: null,
+          errorCode: null,
+          errorMessage: null,
+          causeName: null,
+          causeCode: null,
+          causeMessage: null,
+        });
         const status = safeHttpStatus(response?.status);
         if (status !== null && response.ok === false) {
           diagnostics.httpStatus = status;
@@ -245,6 +327,7 @@ export function createPaddleOcrFetchTracker(
       } catch (error) {
         const networkCode = findNetworkCode(error);
         diagnostics.networkCode = networkCode;
+        Object.assign(diagnostics, safeNetworkErrorDetails(error));
         if (
           attempt >= RETRY_DELAYS_MS.length ||
           !canRetry(method, networkCode) ||

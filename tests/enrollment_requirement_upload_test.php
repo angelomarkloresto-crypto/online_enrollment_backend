@@ -61,7 +61,59 @@ assert_enrollment_upload(
     "The successful Front upload filename must remain resolvable for the enrollment submission."
 );
 
+$existingStudentFiles = [
+    "report_card_front" => "report_75fffd55162a3f77678e1f166f3d4f28.jpg",
+    "report_card_back" => "report_f61095b18a157eee3dec4a89e8c98643.jpg"
+];
+$_SESSION = ["student_id" => 11];
+foreach ($existingStudentFiles as $filename) {
+    $reference = ocr_expected_report_card_reference($filename);
+    ocr_upload_and_store_session_reference(
+        $filename,
+        $reference,
+        static fn(): string => $reference
+    );
+}
+foreach ($existingStudentFiles as $filename) {
+    assert_enrollment_upload(
+        ocr_get_session_upload($filename) !== null,
+        "OCR processing must resolve each report-card upload before re-authentication."
+    );
+}
+session_write_close();
+student_login_session(["student_id" => 11, "must_change_password" => 0]);
+foreach ($existingStudentFiles as $filename) {
+    assert_enrollment_upload(
+        ocr_get_student_session_upload($filename, 11) !== null,
+        "Existing-student Front and Back uploads must survive the login session rotation before submission."
+    );
+    assert_enrollment_upload(
+        ocr_get_student_session_upload($filename, 12) === null,
+        "A different student must not resolve an existing student's report-card upload."
+    );
+}
+assert_enrollment_upload(
+    ocr_get_student_session_upload("report_00000000000000000000000000000000.jpg", 11) === null,
+    "Missing upload references must still be rejected."
+);
+$invalidFilename = "report_11111111111111111111111111111111.jpg";
+$_SESSION["ocr_uploads"][$invalidFilename] = [
+    "reference" => "supabase://student-documents/pending/11111111111111111111111111111111.jpg",
+    "student_id" => 11,
+    "created_at" => time()
+];
+assert_enrollment_upload(
+    ocr_get_student_session_upload($invalidFilename, 11) === null,
+    "A filename mapped to a non-OCR Storage reference must still be rejected."
+);
+student_login_session(["student_id" => 12, "must_change_password" => 0]);
+assert_enrollment_upload(
+    ocr_get_session_upload($existingStudentFiles["report_card_front"]) === null,
+    "Re-authenticating as another student must not migrate the previous student's uploads."
+);
+
 $expiredFilename = "report_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg";
+$_SESSION["student_id"] = 42;
 $_SESSION["ocr_uploads"][$expiredFilename] = [
     "reference" => ocr_expected_report_card_reference($expiredFilename),
     "student_id" => 42,

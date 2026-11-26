@@ -209,9 +209,19 @@ function ocr_pending_uploads_for_student_login(int $studentId): array
         if (!is_string($filename)
             || ocr_normalize_report_card_filename($filename) !== $filename
             || !is_array($upload)
-            || !array_key_exists("student_id", $upload)
-            || $upload["student_id"] !== null
-            || ocr_get_session_upload($filename) === null) {
+            || !array_key_exists("student_id", $upload)) {
+            continue;
+        }
+
+        $uploadStudentId = $upload["student_id"] ?? null;
+        if ($uploadStudentId !== null) {
+            $uploadStudentId = filter_var($uploadStudentId, FILTER_VALIDATE_INT);
+        }
+        if ($upload["student_id"] !== null
+            && ($uploadStudentId === false || $uploadStudentId !== $studentId)) {
+            continue;
+        }
+        if (ocr_get_session_upload($filename) === null) {
             continue;
         }
 

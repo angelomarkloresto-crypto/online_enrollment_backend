@@ -103,6 +103,18 @@ assert_paddleocr_process(
     "API failures must retain only a safe category, not raw stderr."
 );
 
+$geminiFailure = $runFixture(
+    'process.stderr.write("GEMINI_DIAG:api_key_missing\n");process.stdout.write(JSON.stringify({success:false,message:"Gemini OCR request failed.",error_category:"api_key_missing"}));process.exitCode=1;'
+);
+$geminiFailureResult = paddleocr_evaluate_node_process($geminiFailure);
+assert_paddleocr_process(
+    $geminiFailureResult["success"] === false
+        && $geminiFailureResult["category"] === "api_key_missing"
+        && $geminiFailure["stderr_category"] === "api_key_missing"
+        && paddleocr_safe_error_category("unsupported_image_format") === "unsupported_image_format",
+    "The PHP process bridge must accept only allowlisted Gemini OCR failure categories."
+);
+
 $invalidPayload = [
     "started" => true,
     "timed_out" => false,
@@ -210,7 +222,7 @@ assert_paddleocr_process(
 );
 
 $runnerEnvironment = $environment;
-$runnerEnvironment["PADDLEOCR_ACCESS_TOKEN"] = " \t ";
+unset($runnerEnvironment["GEMINI_API_KEY"], $runnerEnvironment["GEMINI_MODEL"]);
 $runnerExecution = paddleocr_execute_node_process(
     [$nodeExecutable, __DIR__ . "/../ocr/run_ocr.mjs", "synthetic-image.jpg"],
     $runnerEnvironment,
@@ -221,12 +233,12 @@ $runnerEvaluation = paddleocr_evaluate_node_process($runnerExecution);
 $runnerPayload = json_decode(trim($runnerExecution["stdout"]), true);
 assert_paddleocr_process(
     $runnerEvaluation["success"] === false
-        && $runnerEvaluation["category"] === "token_missing"
+        && $runnerEvaluation["category"] === "api_key_missing"
         && is_array($runnerPayload)
-        && ($runnerPayload["error_category"] ?? null) === "token_missing"
+        && ($runnerPayload["error_category"] ?? null) === "api_key_missing"
         && substr_count(trim($runnerExecution["stdout"]), "\n") === 0
-        && $runnerExecution["stderr_category"] === "token_missing",
-    "The real Node runner must emit one safe JSON failure and a safe stderr category."
+        && $runnerExecution["stderr_category"] === "api_key_missing",
+    "The real Gemini runner must emit one safe JSON failure without contacting the provider when its key is missing."
 );
 
 echo "PaddleOCR process tests passed." . PHP_EOL;

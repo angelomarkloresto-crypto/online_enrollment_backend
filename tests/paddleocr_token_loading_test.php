@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . "/../config/paddleocr.php";
+require_once __DIR__ . "/../config/gemini.php";
 
 function assert_paddleocr_token(bool $condition, string $message): void
 {
@@ -104,14 +105,19 @@ try {
     $ocrEndpoint = file_get_contents(__DIR__ . "/../ocr/process_ocr.php");
     assert_paddleocr_token(
         is_string($ocrRunner)
-            && strpos($ocrRunner, "process.env.PADDLEOCR_ACCESS_TOKEN") !== false
-            && strpos($ocrRunner, 'model: "PaddleOCR-VL-1.6"') !== false
-            && strpos($ocrRunner, "pages,") !== false
-            && strpos($ocrRunner, 'pages.map((page) => page.text)') !== false
-            && strpos($ocrRunner, "error.message") === false
+            && strpos($ocrRunner, "process.env.GEMINI_API_KEY") !== false
+            && strpos($ocrRunner, "process.env.GEMINI_MODEL") !== false
+            && strpos($ocrRunner, 'const DEFAULT_MODEL = "gemini-3.1-flash-lite"') !== false
+            && strpos($ocrRunner, "structured_data: parsed.extractedData") !== false
+            && strpos($ocrRunner, "GEMINI_DIAG:") !== false
             && is_string($ocrEndpoint)
-            && strpos($ocrEndpoint, '"PaddleOCR API token is missing."') !== false,
-        "The existing PaddleOCR model, output contract, and generic missing-token response must remain intact."
+            && strpos($ocrEndpoint, "gemini_load_api_key()") !== false
+            && strpos($ocrEndpoint, "gemini_child_process_environment") !== false
+            && strpos($ocrEndpoint, '"document_type" => $documentType') !== false
+            && strpos($ocrEndpoint, '"extracted_data" => $extractedData') !== false
+            && strpos($ocrEndpoint, '"average" => $extractedData["average_grade"]') !== false
+            && strpos($ocrEndpoint, '"requires_review" => $requiresReview') !== false,
+        "The Gemini runner must use server environment configuration and preserve the PHP response contract."
     );
 } finally {
     if ($originalEnvironmentToken === false) {

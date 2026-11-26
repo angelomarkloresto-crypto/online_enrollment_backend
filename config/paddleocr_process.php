@@ -5,6 +5,7 @@ function paddleocr_safe_error_category(mixed $category): ?string
     $allowedCategories = [
         "empty_stdout",
         "authentication_error",
+        "api_key_missing",
         "invalid_json",
         "invalid_ocr_result",
         "invalid_provider_response",
@@ -27,7 +28,8 @@ function paddleocr_safe_error_category(mixed $category): ?string
         "upstream_api_error",
         "upstream_timeout",
         "provider_error",
-        "rate_limited"
+        "rate_limited",
+        "unsupported_image_format"
     ];
 
     return is_string($category) && in_array($category, $allowedCategories, true)
@@ -208,7 +210,7 @@ function paddleocr_child_stderr_category(string $stderrPath): ?string
     $diagnostic = fread($stream, 8192);
     fclose($stream);
     if (!is_string($diagnostic)
-        || !preg_match('/^PADDLEOCR_DIAG:([a-z0-9_]+)$/m', $diagnostic, $matches)) {
+        || !preg_match('/^(?:PADDLEOCR|GEMINI)_DIAG:([a-z0-9_]+)$/m', $diagnostic, $matches)) {
         return null;
     }
 
@@ -499,6 +501,10 @@ function paddleocr_public_error_message(string $category): string
         case "process_timeout":
         case "upstream_timeout":
             return "OCR processing timed out. Please try again.";
+        case "api_key_missing":
+            return "OCR service is not configured. Please contact support.";
+        case "unsupported_image_format":
+            return "Please upload a valid JPEG or PNG image.";
         case "rate_limited":
             return "OCR service is busy. Please try again later.";
         case "network_error":

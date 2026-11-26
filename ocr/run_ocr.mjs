@@ -1,189 +1,314 @@
-import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  classifyPaddleOcrFailure,
-  createPaddleOcrFetchTracker,
-} from "./paddleocr_diagnostics.mjs";
+import { fileURLToPath } from "node:url";
 
-const require = createRequire(
-  new URL("./package.json", import.meta.url),
-);
+const API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+const DEFAULT_MODEL = "gemini-3.1-flash-lite";
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INLINE_REQUEST_BYTES = 20 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 300000;
 
-class PaddleOCRFailure extends Error {
-  constructor(category) {
+const EXTRACTION_PROMPT = [
+  "Read the attached document image. Transcribe all visible text faithfully into recognized_text, preserving headings and table rows in Markdown.",
+  "Do not infer, correct, complete, or guess any name, learner number, suffix, or grade. Return null for every absent or unreadable field.",
+  "Set image_readable to false and recognized_text to null if the image is not readable enough to transcribe. Otherwise set image_readable to true.",
+  "Extract first_name, middle_name, last_name, suffix, and lrn only when directly visible and labeled on the document.",
+  "For report cards, average_grade must copy only a visible value explicitly labeled General Average or Average Grade. If both First and Second Semester values are present, use the Second Semester value; otherwise use the First Semester value. Return the grade as a string without a percent sign.",
+  "Return only the JSON object required by the response schema."
+].join(" ");
+
+const RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    image_readable: {
+      type: "BOOLEAN",
+      description: "Whether the image text can be read well enough to transcribe."
+    },
+    recognized_text: {
+      type: "STRING",
+      nullable: true,
+      description: "Faithful transcription of all readable image text, or null when unreadable."
+    },
+    first_name: { type: "STRING", nullable: true },
+    middle_name: { type: "STRING", nullable: true },
+    last_name: { type: "STRING", nullable: true },
+    suffix: { type: "STRING", nullable: true },
+    lrn: { type: "STRING", nullable: true },
+    average_grade: { type: "STRING", nullable: true }
+  },
+  required: [
+    "image_readable",
+    "recognized_text",
+    "first_name",
+    "middle_name",
+    "last_name",
+    "suffix",
+    "lrn",
+    "average_grade"
+  ]
+};
+
+class GeminiOcrFailure extends Error {
+  constructor(category, httpStatus = null, timeoutKind = null) {
     super(category);
     this.category = category;
+    this.httpStatus = httpStatus;
+    this.timeoutKind = timeoutKind;
   }
 }
 
-function failureCategory(error) {
-  if (error instanceof PaddleOCRFailure) {
-    return error.category;
-  }
-  return "ocr_execution_failed";
+function detectImageMimeType(imagePath, imageBytes) {
+  const extension = path.extname(imagePath).toLowerCase();
+  const isJpeg = imageBytes.length >= 3
+    && imageBytes[0] === 0xff
+    && imageBytes[1] === 0xd8
+    && imageBytes[2] === 0xff;
+  const isPng = imageBytes.length >= 8
+    && imageBytes.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+
+  if (extension === ".jpg" && isJpeg) return "image/jpeg";
+  if (extension === ".png" && isPng) return "image/png";
+  return null;
 }
 
-async function performOcr() {
-  const imagePath = process.argv[2];
-  const token = process.env.PADDLEOCR_ACCESS_TOKEN;
-  let client = null;
-  let result = null;
-  let stage = "input_validation";
-  let errorCategory = null;
-  let upstreamDiagnostics = {
-    httpStatus: null,
-    providerCode: null,
-    networkCode: null,
-    timeoutKind: null,
-    requestPhase: null,
-    retryCount: 0,
-    errorName: null,
-    errorCode: null,
-    errorMessage: null,
-    causeName: null,
-    causeCode: null,
-    causeMessage: null,
+function isOptionalString(value) {
+  return value === null || typeof value === "string";
+}
+
+function parseStructuredResult(value) {
+  if (
+    !value
+    || typeof value !== "object"
+    || Array.isArray(value)
+    || typeof value.image_readable !== "boolean"
+    || !isOptionalString(value.recognized_text)
+  ) {
+    throw new GeminiOcrFailure("invalid_provider_response");
+  }
+
+  for (const field of [
+    "first_name",
+    "middle_name",
+    "last_name",
+    "suffix",
+    "lrn",
+    "average_grade"
+  ]) {
+    if (!Object.hasOwn(value, field) || !isOptionalString(value[field])) {
+      throw new GeminiOcrFailure("invalid_provider_response");
+    }
+  }
+
+  if (
+    !value.image_readable
+    || typeof value.recognized_text !== "string"
+    || value.recognized_text.trim() === ""
+  ) {
+    throw new GeminiOcrFailure("invalid_ocr_result");
+  }
+
+  return {
+    text: value.recognized_text,
+    extractedData: {
+      first_name: value.first_name,
+      middle_name: value.middle_name,
+      last_name: value.last_name,
+      suffix: value.suffix,
+      lrn: value.lrn,
+      average_grade: value.average_grade
+    }
   };
-  const fetchTracker = createPaddleOcrFetchTracker();
+}
 
+function failurePayload(error) {
+  const failure = error instanceof GeminiOcrFailure
+    ? error
+    : new GeminiOcrFailure("network_error");
+
+  return {
+    success: false,
+    message: "Gemini OCR request failed.",
+    error_category: failure.category,
+    http_status: failure.httpStatus,
+    timeout_kind: failure.timeoutKind
+  };
+}
+
+export async function performOcr({
+  imagePath,
+  apiKey = process.env.GEMINI_API_KEY,
+  model = process.env.GEMINI_MODEL || DEFAULT_MODEL,
+  fetchImplementation = fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS
+} = {}) {
   try {
-    if (!imagePath) {
-      throw new PaddleOCRFailure("invalid_ocr_result");
+    if (!imagePath || typeof imagePath !== "string") {
+      throw new GeminiOcrFailure("invalid_request");
     }
-    if (!token || token.trim() === "") {
-      throw new PaddleOCRFailure("token_missing");
+    if (typeof apiKey !== "string" || apiKey.trim() === "") {
+      throw new GeminiOcrFailure("api_key_missing");
+    }
+    if (typeof model !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(model)) {
+      throw new GeminiOcrFailure("invalid_request");
     }
 
-    stage = "sdk_initialization";
+    let imageBytes;
     try {
-      const { PaddleOCRClient } = require("@paddleocr/api-sdk");
-      client = new PaddleOCRClient({
-        token,
-        requestTimeout: 300000,
-        pollTimeout: 600000,
-        fetch: fetchTracker.fetch,
-      });
+      imageBytes = await readFile(imagePath);
     } catch {
-      throw new PaddleOCRFailure("sdk_initialization_failed");
+      throw new GeminiOcrFailure("invalid_request");
+    }
+    if (imageBytes.length === 0 || imageBytes.length > MAX_IMAGE_BYTES) {
+      throw new GeminiOcrFailure("invalid_request");
     }
 
-    stage = "upstream_request";
-    const response = await client.parseDocument({
-      filePath: path.resolve(imagePath),
-      model: "PaddleOCR-VL-1.6",
-    });
-    if (
-      !response ||
-      !Array.isArray(response.pages) ||
-      response.pages.length === 0 ||
-      response.pages.some((page) => !page || typeof page !== "object" || Array.isArray(page))
-    ) {
-      throw new PaddleOCRFailure("invalid_ocr_result");
+    const mimeType = detectImageMimeType(imagePath, imageBytes);
+    if (mimeType === null) {
+      throw new GeminiOcrFailure("unsupported_image_format");
     }
 
-    const pages = (response.pages ?? []).map((page) => ({
-      text: page?.markdownText ?? "",
-    }));
-    if (pages.some((page) => typeof page.text !== "string")) {
-      throw new PaddleOCRFailure("invalid_ocr_result");
-    }
-    const text = pages.map((page) => page.text).join("\n\n");
-    if (text.trim() === "") {
-      throw new PaddleOCRFailure("invalid_ocr_result");
-    }
-    result = {
-      success: true,
-      pages,
-      text,
-    };
-  } catch (error) {
-    if (error instanceof PaddleOCRFailure) {
-      errorCategory = failureCategory(error);
-    } else if (stage === "upstream_request") {
-      upstreamDiagnostics = classifyPaddleOcrFailure(
-        error,
-        fetchTracker.diagnostics,
-      );
-      upstreamDiagnostics.requestPhase =
-        fetchTracker.diagnostics.requestPhase;
-      upstreamDiagnostics.retryCount = fetchTracker.diagnostics.retryCount;
-      upstreamDiagnostics.errorName = fetchTracker.diagnostics.errorName;
-      upstreamDiagnostics.errorCode = fetchTracker.diagnostics.errorCode;
-      upstreamDiagnostics.errorMessage = fetchTracker.diagnostics.errorMessage;
-      upstreamDiagnostics.causeName = fetchTracker.diagnostics.causeName;
-      upstreamDiagnostics.causeCode = fetchTracker.diagnostics.causeCode;
-      upstreamDiagnostics.causeMessage = fetchTracker.diagnostics.causeMessage;
-      errorCategory = upstreamDiagnostics.category;
-    } else {
-      errorCategory = failureCategory(error);
-    }
-  }
-
-  if (client && typeof client.close === "function") {
-    try {
-      await client.close();
-    } catch {
-      if (errorCategory === null) {
-        errorCategory = "sdk_close_failed";
+    const requestBody = JSON.stringify({
+      contents: [{
+        parts: [
+          { text: EXTRACTION_PROMPT },
+          {
+            inlineData: {
+              mimeType,
+              data: imageBytes.toString("base64")
+            }
+          }
+        ]
+      }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: RESPONSE_SCHEMA,
+        maxOutputTokens: 8192
       }
+    });
+    if (Buffer.byteLength(requestBody, "utf8") > MAX_INLINE_REQUEST_BYTES) {
+      throw new GeminiOcrFailure("invalid_request");
     }
-  }
 
-  if (errorCategory !== null) {
-    return {
-      success: false,
-      message: "PaddleOCR request failed.",
-      error_category: errorCategory,
-      http_status: upstreamDiagnostics.httpStatus,
-      provider_code: upstreamDiagnostics.providerCode,
-      network_code: upstreamDiagnostics.networkCode,
-      timeout_kind: upstreamDiagnostics.timeoutKind,
-      request_phase: upstreamDiagnostics.requestPhase,
-      retry_count: upstreamDiagnostics.retryCount,
-      network_error_name: upstreamDiagnostics.errorName,
-      network_error_code: upstreamDiagnostics.errorCode,
-      network_error_message: upstreamDiagnostics.errorMessage,
-      network_cause_name: upstreamDiagnostics.causeName,
-      network_cause_code: upstreamDiagnostics.causeCode,
-      network_cause_message: upstreamDiagnostics.causeMessage,
-    };
-  }
+    const endpoint = `${API_BASE_URL}${encodeURIComponent(model)}:generateContent`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort(new DOMException("Gemini request timed out.", "TimeoutError"));
+    }, timeoutMs);
 
-  return result;
+    try {
+      let response;
+      try {
+        response = await fetchImplementation(endpoint, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": apiKey.trim()
+          },
+          body: requestBody,
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (controller.signal.aborted || error?.name === "TimeoutError") {
+          throw new GeminiOcrFailure("upstream_timeout", null, "request_timeout");
+        }
+        throw new GeminiOcrFailure("network_error");
+      }
+
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          throw new GeminiOcrFailure("authentication_error", response.status);
+        }
+        if (response.status === 429) {
+          throw new GeminiOcrFailure("rate_limited", response.status);
+        }
+        if (response.status === 408 || response.status === 504) {
+          throw new GeminiOcrFailure(
+            "upstream_timeout",
+            response.status,
+            "request_timeout",
+          );
+        }
+        if (response.status >= 500) {
+          throw new GeminiOcrFailure("provider_error", response.status);
+        }
+        throw new GeminiOcrFailure("invalid_request", response.status);
+      }
+
+      let providerResponse;
+      try {
+        providerResponse = await response.json();
+      } catch {
+        if (controller.signal.aborted) {
+          throw new GeminiOcrFailure("upstream_timeout", null, "request_timeout");
+        }
+        throw new GeminiOcrFailure("invalid_provider_response", response.status);
+      }
+
+      const candidate = providerResponse?.candidates?.[0];
+      if (
+        candidate?.finishReason
+        && candidate.finishReason !== "STOP"
+      ) {
+        throw new GeminiOcrFailure("invalid_provider_response", response.status);
+      }
+      const responseText = Array.isArray(candidate?.content?.parts)
+        ? candidate.content.parts
+          .filter((part) => part?.thought !== true)
+          .map((part) => typeof part?.text === "string" ? part.text : "")
+          .join("")
+        : "";
+      if (responseText.trim() === "") {
+        throw new GeminiOcrFailure("invalid_provider_response", response.status);
+      }
+
+      let structured;
+      try {
+        structured = JSON.parse(responseText);
+      } catch {
+        throw new GeminiOcrFailure("invalid_provider_response", response.status);
+      }
+      const parsed = parseStructuredResult(structured);
+
+      return {
+        success: true,
+        pages: [{ text: parsed.text }],
+        text: parsed.text,
+        structured_data: parsed.extractedData
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (error) {
+    return failurePayload(error);
+  }
 }
 
 async function writeJson(payload) {
-  const output = `${JSON.stringify(payload)}\n`;
   await new Promise((resolve, reject) => {
-    process.stdout.write(output, (error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
+    process.stdout.write(`${JSON.stringify(payload)}\n`, (error) => {
+      if (error) reject(error);
+      else resolve();
     });
   });
 }
 
 async function main() {
-  let payload;
-  try {
-    payload = await performOcr();
-  } catch {
-    payload = {
-      success: false,
-      message: "PaddleOCR request failed.",
-      error_category: "ocr_execution_failed",
-    };
-  }
+  const payload = await performOcr({ imagePath: process.argv[2] });
   if (payload.success !== true) {
-    process.stderr.write(`PADDLEOCR_DIAG:${payload.error_category}\n`);
+    process.stderr.write(`GEMINI_DIAG:${payload.error_category}\n`);
     process.exitCode = 1;
   }
   await writeJson(payload);
 }
 
-main().catch(() => {
-  process.stderr.write("PADDLEOCR_DIAG:runner_output_failed\n");
-  process.exitCode = 1;
-});
+if (
+  process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main().catch(() => {
+    process.stderr.write("GEMINI_DIAG:runner_output_failed\n");
+    process.exitCode = 1;
+  });
+}

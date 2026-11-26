@@ -1,5 +1,5 @@
 <?php
-// Allow time for PaddleOCR submission and asynchronous processing.
+// Allow time for the Gemini request and OCR extraction.
 set_time_limit(1260);
 // File: ocr/process_ocr.php
 
@@ -7,7 +7,7 @@ include_once __DIR__ . "/../config/cors.php";
 require_once __DIR__ . "/../config/student_data_protection.php";
 require_once __DIR__ . "/../config/supabase_storage.php";
 require_once __DIR__ . "/../config/ocr_upload.php";
-require_once __DIR__ . "/../config/paddleocr.php";
+require_once __DIR__ . "/../config/gemini.php";
 require_once __DIR__ . "/../config/paddleocr_process.php";
 
 header("Content-Type: application/json; charset=UTF-8");
@@ -482,9 +482,10 @@ if ($scriptPath === false || !is_file($scriptPath)) {
     respond(false, "OCR script is unavailable.");
 }
 
-$token = paddleocr_load_access_token();
-if ($token === null) {
-    respond(false, "PaddleOCR API token is missing.");
+$apiKey = gemini_load_api_key();
+if ($apiKey === null) {
+    http_response_code(503);
+    respond(false, "OCR service is not configured. Please contact support.");
 }
 
 $nodeExecutable = getenv("NODE_BINARY");
@@ -492,95 +493,21 @@ if (!is_string($nodeExecutable) || trim($nodeExecutable) === "") {
     $nodeExecutable = "node";
 }
 
-// Prepare a smaller OCR-only copy; the original enrollment upload is unchanged.
-$optimizerPath = __DIR__ . DIRECTORY_SEPARATOR
-    . "python" . DIRECTORY_SEPARATOR . "prepare_paddle_image.py";
-
-if (!is_file($optimizerPath)) {
-    respond(false, "OCR image preparation is unavailable.");
-}
-
-$optimizedImagePath = tempnam(sys_get_temp_dir(), "enrollment-ocr-");
-if ($optimizedImagePath === false) {
-    respond(false, "Could not prepare the image for OCR.");
-}
-unlink($optimizedImagePath);
-$optimizedImagePath .= ".jpg";
-$ocrTempFiles[] = $optimizedImagePath;
-
-$pythonExecutable = getenv("STUDENT_OCR_PYTHON");
-if (!is_string($pythonExecutable) || trim($pythonExecutable) === "") {
-    $pythonExecutable = "python";
-}
-
-$optimizerCommand = [
-    $pythonExecutable,
-    $optimizerPath,
-    $realImagePath,
-    $optimizedImagePath
-];
-
-$optimizerDescriptors = [
-    0 => ["pipe", "r"],
-    1 => ["pipe", "w"],
-    2 => ["pipe", "w"]
-];
-
-$optimizerEnvironment = getenv();
-if (!is_array($optimizerEnvironment)) {
-    $optimizerEnvironment = null;
-}
-
-$optimizerProcess = proc_open(
-    $optimizerCommand,
-    $optimizerDescriptors,
-    $optimizerPipes,
-    dirname($optimizerPath),
-    $optimizerEnvironment
-);
-
-if (!is_resource($optimizerProcess)) {
-    respond(false, "Could not prepare the image for OCR.");
-}
-
-fclose($optimizerPipes[0]);
-$optimizerOutput = stream_get_contents($optimizerPipes[1]);
-fclose($optimizerPipes[1]);
-$optimizerError = stream_get_contents($optimizerPipes[2]);
-fclose($optimizerPipes[2]);
-$optimizerExitCode = proc_close($optimizerProcess);
-
-if (
-    $optimizerExitCode !== 0 ||
-    !is_file($optimizedImagePath) ||
-    filesize($optimizedImagePath) === 0
-) {
-    error_log("PaddleOCR image preparation failed. Exit code: " . $optimizerExitCode . ".");
-
-    respond(false, "Could not prepare the image for OCR.");
-}
-
-$ocrImagePath = $optimizedImagePath;
-if (filesize($optimizedImagePath) >= filesize($realImagePath)) {
-    unlink($optimizedImagePath);
-    $ocrImagePath = $realImagePath;
-}
-
-// Build the child process environment.
-// Preserve existing variables and add the API token.
+// Preserve the process environment and pass the API key only to the Node child.
 $environment = getenv();
 
 if (!is_array($environment)) {
-    respond(false, "PaddleOCR could not be started.");
+    respond(false, "OCR service could not be started.");
 }
 
-$environment = paddleocr_child_process_environment($environment, $token);
+unset($environment["PADDLEOCR_ACCESS_TOKEN"], $environment["PADDLEOCR_BASE_URL"]);
+$environment = gemini_child_process_environment($environment, $apiKey);
 
 // Execute Node.js without passing the secret in the command string.
 $command = [
     $nodeExecutable,
     $scriptPath,
-    $ocrImagePath
+    $realImagePath
 ];
 
 $requestId = bin2hex(random_bytes(8));
@@ -609,7 +536,9 @@ if (!$evaluation["success"]) {
         $stage = "process_capture";
     } elseif (in_array($category, [
         "authentication_error",
+        "api_key_missing",
         "invalid_request",
+        "unsupported_image_format",
         "job_failed",
         "network_error",
         "provider_error",
@@ -638,7 +567,7 @@ if (!$evaluation["success"]) {
     $requestPhase = $evaluation["request_phase"] ?? null;
     $retryCount = $evaluation["retry_count"] ?? null;
     error_log(
-        "PaddleOCR failure request_id=" . $requestId
+        "Gemini OCR failure request_id=" . $requestId
         . " stage=" . $stage
         . " exit_code=" . $exitCodeLabel
         . " stdout_bytes=" . $stdoutBytes
@@ -656,11 +585,15 @@ if (!$evaluation["success"]) {
         . " request_phase=" . (is_string($requestPhase) ? $requestPhase : "none")
         . " retry_count=" . (is_int($retryCount) ? (string)$retryCount : "none")
     );
-    http_response_code(
-        in_array($category, ["process_timeout", "upstream_timeout"], true)
-            ? 504
-            : 502
-    );
+    if (in_array($category, ["process_timeout", "upstream_timeout"], true)) {
+        http_response_code(504);
+    } elseif (in_array($category, ["api_key_missing", "rate_limited"], true)) {
+        http_response_code(503);
+    } elseif (in_array($category, ["invalid_request", "unsupported_image_format"], true)) {
+        http_response_code(400);
+    } else {
+        http_response_code(502);
+    }
     respond(
         false,
         paddleocr_public_error_message($category),
@@ -1194,6 +1127,13 @@ if ($documentType === "report_card") {
     } else {
         $extractedData["average_grade"] = null;
     }
+
+    $extractedData = gemini_merge_report_card_fields(
+        $extractedData,
+        is_array($result["structured_data"] ?? null)
+            ? $result["structured_data"]
+            : []
+    );
 
     libxml_clear_errors();
 }

@@ -9,8 +9,6 @@ RUN apt-get update \
         libzip-dev \
         nodejs \
         npm \
-        python3 \
-        python3-pil \
     && docker-php-ext-install curl dom mbstring pdo_pgsql zip \
     && php -r 'foreach (["PDO", "curl", "dom", "fileinfo", "mbstring", "openssl", "pdo_pgsql", "zip"] as $extension) { if (!extension_loaded($extension)) { fwrite(STDERR, "Missing PHP extension: " . $extension . PHP_EOL); exit(1); } } if (!function_exists("proc_open")) { fwrite(STDERR, "Missing PHP function: proc_open" . PHP_EOL); exit(1); }' \
     && a2enmod headers rewrite \
@@ -34,9 +32,7 @@ RUN cd /var/www/html/ocr \
 
 ENV APP_ENV=production \
     PORT=10000 \
-    NODE_BINARY=/usr/bin/node \
-    STUDENT_OCR_PYTHON=/usr/bin/python3 \
-    PYTHONUNBUFFERED=1
+    NODE_BINARY=/usr/bin/node
 
 EXPOSE 10000
 

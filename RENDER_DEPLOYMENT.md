@@ -49,7 +49,10 @@ Set these Render environment variable **names**:
 - `CORS_ALLOWED_ORIGINS`
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
 - `STUDENT_DATA_ENCRYPTION_KEY_B64`, `STUDENT_DATA_LOOKUP_KEY_B64`
-- `PADDLEOCR_ACCESS_TOKEN`, `NODE_BINARY`, `STUDENT_OCR_PYTHON`
+- `GEMINI_API_KEY`, `NODE_BINARY`; optionally `GEMINI_MODEL` (defaults to
+  `gemini-3.1-flash-lite`)
+- `PADDLEOCR_ACCESS_TOKEN` only if the retained temporary PaddleOCR
+  connectivity diagnostic still needs to be used; it is not used for OCR
 - `PYTHON_AI_API_URL`, `PYTHON_AI_API_TOKEN`
 - `EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`, `EMAIL_SCHOOL_NAME`
 
@@ -57,7 +60,9 @@ Set `CORS_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins,
 without paths or trailing slashes. Do not use `*`. Render supplies `PORT`.
 Use the existing database credentials and encryption keys; do not generate or
 replace them. Never put the service role key, API tokens, database credentials,
-or encryption keys in the frontend.
+or encryption keys in the frontend. Set `GEMINI_API_KEY` only as a private
+Render environment variable; the OCR backend sends it to Google's Gemini
+Developer API in an HTTP header, never to the frontend or in a URL.
 
 The `healthz.php` endpoint checks the PHP/database path and the presence and
 shape of existing data-protection keys. It does not expose connection details.

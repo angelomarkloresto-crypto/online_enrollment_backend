@@ -67,6 +67,27 @@ try {
             );
         }
     }
+    if ($stage === "registry_persist") {
+        try {
+            $roleStatement = $conn->query("SELECT current_user");
+            $roleRow = $roleStatement ? $roleStatement->fetch(PDO::FETCH_NUM) : false;
+            $roleName = is_array($roleRow) && is_string($roleRow[0] ?? null)
+                ? $roleRow[0]
+                : null;
+            $safeRoleName = $roleName === null
+                ? null
+                : json_encode(
+                    $roleName,
+                    JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP
+                );
+            error_log(
+                "OCR registry persistence database role: "
+                . (is_string($safeRoleName) ? $safeRoleName : "unavailable")
+            );
+        } catch (Throwable $diagnosticException) {
+            error_log("OCR registry persistence database role: unavailable");
+        }
+    }
     error_log(
         "OCR source upload failed at " . $stage . " (" .
         ocr_storage_failure_diagnostic($exception) . ")."

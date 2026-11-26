@@ -31,7 +31,7 @@ try {
     $objectPath = "pending/" . $token . "." . $extension;
     $reference = supabase_storage_reference("ocr-temp", $objectPath);
 
-    $stage = "storage_upload";
+    $stage = "storage_request";
     ocr_upload_and_store_session_reference(
         $fileName,
         $reference,
@@ -44,7 +44,11 @@ try {
                 10 * 1024 * 1024
             );
         },
-        $conn
+        $conn,
+        null,
+        static function (string $phase) use (&$stage): void {
+            $stage = $phase;
+        }
     );
 
     $stage = "session_persist";

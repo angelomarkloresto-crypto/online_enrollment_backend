@@ -20,8 +20,11 @@ submission commits. A failed OCR or abandoned submission may leave a temporary
 object until the scheduled cleanup runs.
 
 The existing requirements, donation, item-donation, and section columns are
-large enough for the `supabase://bucket/object-path` references. No database
-migration or schema change is required.
+large enough for the `supabase://bucket/object-path` references. For the durable
+OCR upload registry, run `ocr_upload_references_migration.sql` once against the
+existing Supabase database before deploying the backend code. The base schema
+script also creates this table for new databases; no existing upload rows need
+to be backfilled.
 
 Existing rows may still reference local `uploads/` files. Those files are not
 included in the Render image and will not persist on Render Free. Before

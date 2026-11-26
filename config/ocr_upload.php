@@ -324,23 +324,33 @@ function ocr_upload_and_store_session_reference(
     string $reference,
     callable $upload,
     ?PDO $connection = null,
-    ?string $sessionHash = null
+    ?string $sessionHash = null,
+    ?callable $phaseReporter = null
 ): void {
     if (ocr_expected_report_card_reference($filename) !== $reference) {
         throw new InvalidArgumentException("Invalid OCR upload reference.");
     }
 
+    if ($phaseReporter !== null) {
+        $phaseReporter("storage_request");
+    }
     $storedReference = $upload();
     if (!is_string($storedReference) || $storedReference !== $reference) {
         throw new RuntimeException("OCR Storage did not confirm the expected object.");
     }
 
     if ($connection !== null) {
+        if ($phaseReporter !== null) {
+            $phaseReporter("registry_rebind");
+        }
         ocr_rebind_durable_upload_session(
             $connection,
             ocr_session_owner_hash(),
             ocr_session_owner_hash(session_id())
         );
+        if ($phaseReporter !== null) {
+            $phaseReporter("registry_persist");
+        }
         ocr_store_durable_upload(
             $connection,
             $filename,
@@ -348,6 +358,9 @@ function ocr_upload_and_store_session_reference(
             ocr_session_student_id(),
             $sessionHash
         );
+    }
+    if ($phaseReporter !== null) {
+        $phaseReporter("session_registry");
     }
     ocr_store_session_upload($filename, $storedReference);
 }
@@ -417,7 +430,18 @@ function ocr_storage_failure_diagnostic(Throwable $exception): string
             : "storage_error";
     }
 
-    return "unexpected_error";
+    if ($exception instanceof PDOException) {
+        $sqlState = $exception->errorInfo[0] ?? $exception->getCode();
+        return is_string($sqlState) && preg_match('/\A[A-Z0-9]{5}\z/i', $sqlState) === 1
+            ? "database_sqlstate_" . strtolower($sqlState)
+            : "database_error";
+    }
+
+    $className = get_class($exception);
+    $separator = strrpos($className, "\\");
+    $shortName = $separator === false ? $className : substr($className, $separator + 1);
+    $safeClass = strtolower(preg_replace('/[^a-zA-Z0-9_]/', "_", $shortName) ?? "");
+    return $safeClass === "" ? "unexpected_error" : "unexpected_" . substr($safeClass, 0, 48);
 }
 
 function ocr_enrollment_requirement_fields(int $gradeLevel): array

@@ -15,7 +15,7 @@ student_start_session();
 $_SESSION = [];
 
 $files = [
-    "report_card_front" => "report_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg",
+    "report_card_front" => "report_2d6c28b42ada07b894ff62cafbc01435.jpg",
     "report_card_back" => "report_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
     "birth_certificate" => "report_cccccccccccccccccccccccccccccccc.jpg",
     "good_moral" => "report_dddddddddddddddddddddddddddddddd.png"
@@ -38,6 +38,8 @@ foreach ($files as $filename) {
     );
 }
 
+$_SESSION["ocr_uploads"][$files["report_card_front"]]["created_at"] =
+    time() - 1500;
 assert_enrollment_upload(
     array_keys(ocr_pending_uploads_for_student_login(42)) === array_values($files),
     "All four anonymous requirement references must survive the login transition."
@@ -53,16 +55,33 @@ foreach ($files as $filename) {
         "Another student must not access the requirement reference."
     );
 }
+$_POST = ["report_card_front" => $files["report_card_front"]];
+assert_enrollment_upload(
+    ocr_get_student_session_upload($_POST["report_card_front"], 42) !== null,
+    "The successful Front upload filename must remain resolvable for the enrollment submission."
+);
 
 $expiredFilename = "report_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg";
 $_SESSION["ocr_uploads"][$expiredFilename] = [
     "reference" => ocr_expected_report_card_reference($expiredFilename),
     "student_id" => 42,
-    "created_at" => time() - 1801
+    "created_at" => time() - OCR_SESSION_UPLOAD_TTL_SECONDS - 1
 ];
 assert_enrollment_upload(
     ocr_get_student_session_upload($expiredFilename, 42) === null,
     "Expired requirement references must be rejected."
+);
+
+$productionIni = file_get_contents(__DIR__ . "/../docker/php-production.ini");
+assert_enrollment_upload(
+    is_string($productionIni)
+        && preg_match(
+            '/^\s*session\.gc_maxlifetime\s*=\s*(\d+)\s*$/m',
+            $productionIni,
+            $matches
+        ) === 1
+        && (int)$matches[1] >= OCR_SESSION_UPLOAD_TTL_SECONDS,
+    "PHP session garbage collection must not remove upload registries before their TTL."
 );
 
 $gradeSevenFields = ocr_enrollment_requirement_fields(7);

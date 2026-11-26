@@ -1,5 +1,7 @@
 <?php
 
+const OCR_SESSION_UPLOAD_TTL_SECONDS = 1800;
+
 function ocr_report_card_mime_extension(mixed $mime): ?string
 {
     $allowedTypes = [
@@ -88,7 +90,11 @@ function ocr_get_session_upload(string $filename): ?array
     }
 
     $createdAt = filter_var($upload["created_at"] ?? null, FILTER_VALIDATE_INT);
-    if ($createdAt === false || $createdAt > time() || $createdAt < time() - 1800) {
+    if (
+        $createdAt === false
+        || $createdAt > time()
+        || $createdAt < time() - OCR_SESSION_UPLOAD_TTL_SECONDS
+    ) {
         return null;
     }
 

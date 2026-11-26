@@ -1,5 +1,6 @@
 <?php
 include "../config/cors.php";
+require_once "../config/db.php";
 require_once "../config/student_data_protection.php";
 require_once "../config/supabase_storage.php";
 require_once "../config/ocr_upload.php";
@@ -42,7 +43,8 @@ try {
                 $mime,
                 10 * 1024 * 1024
             );
-        }
+        },
+        $conn
     );
 
     $stage = "session_persist";
@@ -70,6 +72,7 @@ try {
     exit;
 }
 
+$conn->close();
 echo json_encode([
     "success" => true,
     "message" => "Image uploaded successfully.",

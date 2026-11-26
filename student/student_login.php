@@ -73,7 +73,7 @@ if (!$student || !password_verify($password, $student["password"])) {
 
 try {
     $student = decrypt_student_identity($student);
-    student_login_session($student);
+    student_login_session($student, $conn);
 } catch (Throwable $exception) {
     error_log("Student login identity handling failed: " . $exception->getMessage());
     http_response_code(500);

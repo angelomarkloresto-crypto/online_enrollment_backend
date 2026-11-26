@@ -67,6 +67,35 @@ function ocr_session_student_id(): ?int
     return $studentId !== false && $studentId > 0 ? (int)$studentId : null;
 }
 
+function ocr_capture_request_session_id(): void
+{
+    if (array_key_exists("enrollment_request_session_id", $GLOBALS)) {
+        return;
+    }
+
+    $cookieId = $_COOKIE[session_name()] ?? null;
+    if (is_string($cookieId) && preg_match('/\A[A-Za-z0-9,-]{1,256}\z/', $cookieId) === 1) {
+        $GLOBALS["enrollment_request_session_id"] = $cookieId;
+        return;
+    }
+
+    $sessionId = session_id();
+    $GLOBALS["enrollment_request_session_id"] = $sessionId !== "" ? $sessionId : null;
+}
+
+function ocr_session_owner_hash(?string $sessionId = null): ?string
+{
+    if ($sessionId === null) {
+        $sessionId = $GLOBALS["enrollment_request_session_id"] ?? session_id();
+    }
+    if (!is_string($sessionId)
+        || preg_match('/\A[A-Za-z0-9,-]{1,256}\z/', $sessionId) !== 1) {
+        return null;
+    }
+
+    return hash("sha256", $sessionId);
+}
+
 function ocr_store_session_upload(string $filename, string $reference): void
 {
     if (!isset($_SESSION["ocr_uploads"]) || !is_array($_SESSION["ocr_uploads"])) {
@@ -79,8 +108,160 @@ function ocr_store_session_upload(string $filename, string $reference): void
     ];
 }
 
-function ocr_get_session_upload(string $filename): ?array
+function ocr_store_durable_upload(
+    PDO $connection,
+    string $filename,
+    string $reference,
+    ?int $studentId,
+    ?string $sessionHash = null
+): void {
+    if (ocr_expected_report_card_reference($filename) !== $reference
+        || ($studentId !== null && $studentId < 1)) {
+        throw new InvalidArgumentException("Invalid OCR upload ownership or reference.");
+    }
+    $sessionHash = $sessionHash ?? ocr_session_owner_hash(session_id());
+    if ($sessionHash === null || preg_match('/\A[a-f0-9]{64}\z/', $sessionHash) !== 1) {
+        throw new RuntimeException("The OCR upload session could not be identified.");
+    }
+
+    $prune = $connection->prepare(
+        "DELETE FROM ocr_upload_references WHERE created_at < ?"
+    );
+    if (!$prune || !$prune->execute([time() - OCR_SESSION_UPLOAD_TTL_SECONDS])) {
+        throw new RuntimeException("Expired OCR upload references could not be cleared.");
+    }
+
+    $insert = $connection->prepare(
+        "INSERT INTO ocr_upload_references
+            (filename, storage_reference, student_id, session_id_hash, created_at)
+         VALUES (?, ?, ?, ?, ?)"
+    );
+    if (!$insert || !$insert->execute([
+        $filename,
+        $reference,
+        $studentId,
+        $sessionHash,
+        time()
+    ])) {
+        throw new RuntimeException("The OCR upload reference could not be saved.");
+    }
+}
+
+function ocr_rebind_durable_upload_session(
+    PDO $connection,
+    ?string $previousSessionHash,
+    ?string $currentSessionHash
+): void {
+    if ($previousSessionHash === null
+        || $currentSessionHash === null
+        || $previousSessionHash === $currentSessionHash
+        || preg_match('/\A[a-f0-9]{64}\z/', $previousSessionHash) !== 1
+        || preg_match('/\A[a-f0-9]{64}\z/', $currentSessionHash) !== 1) {
+        return;
+    }
+
+    $statement = $connection->prepare(
+        "UPDATE ocr_upload_references
+         SET session_id_hash = ?
+         WHERE session_id_hash = ?
+           AND created_at >= ? AND created_at <= ?"
+    );
+    if (!$statement || !$statement->execute([
+        $currentSessionHash,
+        $previousSessionHash,
+        time() - OCR_SESSION_UPLOAD_TTL_SECONDS,
+        time()
+    ])) {
+        throw new RuntimeException("OCR upload references could not follow the active session.");
+    }
+}
+
+function ocr_get_durable_upload(
+    PDO $connection,
+    string $filename,
+    ?int $studentId,
+    ?string $sessionHash
+): ?array {
+    if (ocr_normalize_report_card_filename($filename) !== $filename) {
+        return null;
+    }
+
+    $owners = [];
+    $parameters = [
+        $filename,
+        time() - OCR_SESSION_UPLOAD_TTL_SECONDS,
+        time()
+    ];
+    if ($sessionHash !== null && preg_match('/\A[a-f0-9]{64}\z/', $sessionHash) === 1) {
+        $owners[] = "session_id_hash = ?";
+        $parameters[] = $sessionHash;
+    }
+    if ($studentId !== null && $studentId > 0) {
+        $owners[] = "student_id = ?";
+        $parameters[] = $studentId;
+    }
+    if ($owners === []) {
+        return null;
+    }
+
+    $statement = $connection->prepare(
+        "SELECT storage_reference AS reference, student_id, session_id_hash, created_at
+         FROM ocr_upload_references
+         WHERE filename = ? AND created_at >= ? AND created_at <= ?
+           AND (" . implode(" OR ", $owners) . ")
+         LIMIT 1"
+    );
+    if (!$statement || !$statement->execute($parameters)) {
+        throw new RuntimeException("The OCR upload reference could not be checked.");
+    }
+    $upload = $statement->fetch(PDO::FETCH_ASSOC);
+    $statement->closeCursor();
+    if (!is_array($upload)) {
+        return null;
+    }
+
+    $expectedReference = ocr_expected_report_card_reference($filename);
+    $createdAt = filter_var($upload["created_at"] ?? null, FILTER_VALIDATE_INT);
+    $uploadStudentId = $upload["student_id"] === null
+        ? null
+        : filter_var($upload["student_id"], FILTER_VALIDATE_INT);
+    if ($expectedReference === null
+        || ($upload["reference"] ?? null) !== $expectedReference
+        || $createdAt === false
+        || $createdAt > time()
+        || $createdAt < time() - OCR_SESSION_UPLOAD_TTL_SECONDS
+        || ($upload["student_id"] !== null && ($uploadStudentId === false || $uploadStudentId < 1))
+        || ($uploadStudentId !== null
+            && ocr_session_student_id() !== null
+            && ocr_session_student_id() !== (int)$uploadStudentId)) {
+        return null;
+    }
+
+    return [
+        "reference" => $expectedReference,
+        "student_id" => $uploadStudentId === null ? null : (int)$uploadStudentId,
+        "created_at" => (int)$createdAt
+    ];
+}
+
+function ocr_get_session_upload(
+    string $filename,
+    ?PDO $connection = null,
+    ?string $sessionHash = null
+): ?array
 {
+    if ($connection !== null) {
+        $durableUpload = ocr_get_durable_upload(
+            $connection,
+            $filename,
+            ocr_session_student_id(),
+            $sessionHash ?? ocr_session_owner_hash()
+        );
+        if ($durableUpload !== null) {
+            return $durableUpload;
+        }
+    }
+
     $upload = $_SESSION["ocr_uploads"][$filename] ?? null;
     if (!is_array($upload)
         || !array_key_exists("student_id", $upload)
@@ -111,13 +292,17 @@ function ocr_get_session_upload(string $filename): ?array
     return $upload;
 }
 
-function ocr_get_student_session_upload(string $filename, int $studentId): ?array
+function ocr_get_student_session_upload(
+    string $filename,
+    int $studentId,
+    ?PDO $connection = null
+): ?array
 {
     if ($studentId < 1 || ocr_session_student_id() !== $studentId) {
         return null;
     }
 
-    $upload = ocr_get_session_upload($filename);
+    $upload = ocr_get_session_upload($filename, $connection);
     if ($upload === null || $upload["student_id"] === null) {
         return null;
     }
@@ -137,7 +322,9 @@ function ocr_get_student_session_upload(string $filename, int $studentId): ?arra
 function ocr_upload_and_store_session_reference(
     string $filename,
     string $reference,
-    callable $upload
+    callable $upload,
+    ?PDO $connection = null,
+    ?string $sessionHash = null
 ): void {
     if (ocr_expected_report_card_reference($filename) !== $reference) {
         throw new InvalidArgumentException("Invalid OCR upload reference.");
@@ -148,7 +335,64 @@ function ocr_upload_and_store_session_reference(
         throw new RuntimeException("OCR Storage did not confirm the expected object.");
     }
 
+    if ($connection !== null) {
+        ocr_rebind_durable_upload_session(
+            $connection,
+            ocr_session_owner_hash(),
+            ocr_session_owner_hash(session_id())
+        );
+        ocr_store_durable_upload(
+            $connection,
+            $filename,
+            $storedReference,
+            ocr_session_student_id(),
+            $sessionHash
+        );
+    }
     ocr_store_session_upload($filename, $storedReference);
+}
+
+function ocr_migrate_durable_uploads_to_student(
+    PDO $connection,
+    int $studentId,
+    ?string $previousSessionHash,
+    ?string $currentSessionHash
+): void {
+    if ($studentId < 1 || $previousSessionHash === null || $currentSessionHash === null) {
+        return;
+    }
+    $statement = $connection->prepare(
+        "UPDATE ocr_upload_references
+         SET student_id = ?, session_id_hash = ?
+         WHERE session_id_hash = ?
+           AND created_at >= ? AND created_at <= ?
+           AND (student_id IS NULL OR student_id = ?)"
+    );
+    if (!$statement || !$statement->execute([
+        $studentId,
+        $currentSessionHash,
+        $previousSessionHash,
+        time() - OCR_SESSION_UPLOAD_TTL_SECONDS,
+        time(),
+        $studentId
+    ])) {
+        throw new RuntimeException("OCR upload references could not be migrated to the student.");
+    }
+}
+
+function ocr_delete_student_upload_reference(
+    PDO $connection,
+    string $filename,
+    string $reference,
+    int $studentId
+): void {
+    $statement = $connection->prepare(
+        "DELETE FROM ocr_upload_references
+         WHERE filename = ? AND storage_reference = ? AND student_id = ?"
+    );
+    if (!$statement || !$statement->execute([$filename, $reference, $studentId])) {
+        throw new RuntimeException("The consumed OCR upload reference could not be removed.");
+    }
 }
 
 function ocr_storage_failure_diagnostic(Throwable $exception): string
@@ -193,18 +437,73 @@ function ocr_enrollment_requirement_fields(int $gradeLevel): array
     ];
 }
 
-function ocr_pending_uploads_for_student_login(int $studentId): array
+function ocr_pending_uploads_for_student_login(
+    int $studentId,
+    ?PDO $connection = null,
+    ?string $sessionHash = null
+): array
 {
     if ($studentId < 1) {
         return [];
     }
 
-    $sessionUploads = $_SESSION["ocr_uploads"] ?? null;
-    if (!is_array($sessionUploads)) {
-        return [];
+    $pendingUploads = [];
+    $sessionHash = $sessionHash ?? ocr_session_owner_hash();
+    if ($connection !== null
+        && $sessionHash !== null
+        && preg_match('/\A[a-f0-9]{64}\z/', $sessionHash) === 1) {
+        $statement = $connection->prepare(
+            "SELECT filename, storage_reference AS reference, student_id, created_at
+             FROM ocr_upload_references
+             WHERE session_id_hash = ?
+               AND created_at >= ? AND created_at <= ?
+               AND (student_id IS NULL OR student_id = ?)"
+        );
+        if (!$statement || !$statement->execute([
+            $sessionHash,
+            time() - OCR_SESSION_UPLOAD_TTL_SECONDS,
+            time(),
+            $studentId
+        ])) {
+            throw new RuntimeException("Pending OCR uploads could not be loaded.");
+        }
+        while (($upload = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
+            if (!is_array($upload)) {
+                continue;
+            }
+            $filename = $upload["filename"] ?? null;
+            $expectedReference = ocr_expected_report_card_reference($filename);
+            $createdAt = filter_var($upload["created_at"] ?? null, FILTER_VALIDATE_INT);
+            if (!is_string($filename)
+                || $expectedReference === null
+                || ($upload["reference"] ?? null) !== $expectedReference
+                || $createdAt === false
+                || $createdAt > time()
+                || $createdAt < time() - OCR_SESSION_UPLOAD_TTL_SECONDS) {
+                continue;
+            }
+            $uploadStudentId = $upload["student_id"] === null
+                ? null
+                : filter_var($upload["student_id"], FILTER_VALIDATE_INT);
+            if ($upload["student_id"] !== null
+                && ($uploadStudentId === false || $uploadStudentId !== $studentId)) {
+                continue;
+            }
+
+            $pendingUploads[$filename] = [
+                "reference" => $expectedReference,
+                "student_id" => $studentId,
+                "created_at" => (int)$createdAt
+            ];
+        }
+        $statement->closeCursor();
     }
 
-    $pendingUploads = [];
+    $sessionUploads = $_SESSION["ocr_uploads"] ?? null;
+    if (!is_array($sessionUploads)) {
+        return $pendingUploads;
+    }
+
     foreach ($sessionUploads as $filename => $upload) {
         if (!is_string($filename)
             || ocr_normalize_report_card_filename($filename) !== $filename
@@ -221,7 +520,7 @@ function ocr_pending_uploads_for_student_login(int $studentId): array
             && ($uploadStudentId === false || $uploadStudentId !== $studentId)) {
             continue;
         }
-        if (ocr_get_session_upload($filename) === null) {
+        if (ocr_get_session_upload($filename, $connection, $sessionHash) === null) {
             continue;
         }
 

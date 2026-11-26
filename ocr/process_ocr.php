@@ -4,6 +4,7 @@ set_time_limit(1260);
 // File: ocr/process_ocr.php
 
 include_once __DIR__ . "/../config/cors.php";
+require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../config/student_data_protection.php";
 require_once __DIR__ . "/../config/supabase_storage.php";
 require_once __DIR__ . "/../config/ocr_upload.php";
@@ -451,12 +452,18 @@ if ($normalizedFilename === null) {
 }
 $filename = $normalizedFilename;
 
-$upload = ocr_get_session_upload($filename);
+$upload = ocr_get_session_upload($filename, $conn);
 if ($upload === null) {
     http_response_code(404);
     respond(false, "Uploaded image was not found or has expired.");
 }
+ocr_rebind_durable_upload_session(
+    $conn,
+    ocr_session_owner_hash(),
+    ocr_session_owner_hash(session_id())
+);
 session_write_close();
+$conn->close();
 $reference = (string)$upload["reference"];
 if (supabase_storage_parse_reference($reference) === null
     || $reference !== ocr_expected_report_card_reference($filename)) {

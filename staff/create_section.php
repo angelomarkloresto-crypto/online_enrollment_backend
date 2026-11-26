@@ -147,8 +147,38 @@ $createdSectionIds = [];
 $settingId = null;
 $appliedPeriods = [];
 
-$conn->begin_transaction();
+$stage = "transaction_begin";
+$transactionStarted = false;
 try {
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException("Could not start section creation transaction.");
+    }
+    $transactionStarted = true;
+
+    $stage = "grade_timetable_lookup";
+    $commonSettingStmt = $conn->prepare(
+        "SELECT setting_id, generated
+         FROM timetable_settings
+         WHERE grade_level = ? AND section_id IS NULL
+         LIMIT 1
+         FOR UPDATE"
+    );
+    if (!$commonSettingStmt) {
+        throw new RuntimeException("Could not check the existing grade-level timetable.");
+    }
+    $commonSettingStmt->bind_param("i", $gradeLevel);
+    if (!$commonSettingStmt->execute()) {
+        $commonSettingStmt->close();
+        throw new RuntimeException("Could not check the existing grade-level timetable.");
+    }
+    $commonSettingResult = $commonSettingStmt->get_result();
+    $commonSetting = $commonSettingResult->num_rows === 1
+        ? $commonSettingResult->fetch_assoc()
+        : null;
+    $commonSettingResult->free();
+    $commonSettingStmt->close();
+
+    $stage = "section_statement_prepare";
     $duplicateCheck = $conn->prepare(
         "SELECT section_id, section_name
          FROM sections
@@ -165,6 +195,7 @@ try {
     }
 
     foreach ($sections as $section) {
+        $stage = "section_name_check";
         $sectionName = $section["section_name"];
         $duplicateCheck->bind_param("is", $gradeLevel, $sectionName);
         if (!$duplicateCheck->execute()) {
@@ -181,11 +212,15 @@ try {
 
         $strandId = $section["strand_id"];
         $maxCapacity = $section["max_capacity"];
+        $stage = "section_insert";
         $insertSection->bind_param("siii", $sectionName, $gradeLevel, $strandId, $maxCapacity);
         if (!$insertSection->execute()) {
             throw new RuntimeException("Could not create the sections.");
         }
         $sectionId = (int)$conn->insert_id;
+        if ($sectionId < 1) {
+            throw new RuntimeException("Could not identify a newly created section.");
+        }
         $createdSectionIds[] = $sectionId;
 
         $createdSections[] = [
@@ -195,7 +230,22 @@ try {
         ];
     }
 
-    if ($commonConfig !== null) {
+    if ($commonSetting !== null && $commonSetting["generated"] === "Yes") {
+        $settingId = (int)$commonSetting["setting_id"];
+        $stage = "grade_timetable_apply";
+        if (!apply_grade_timetable_to_new_sections(
+            $conn,
+            $gradeLevel,
+            $createdSectionIds,
+            $settingId
+        )) {
+            throw new DomainException("The saved grade-level timetable has an incomplete subject list.");
+        }
+        $appliedPeriods = load_grade_timetable_periods($conn, $settingId);
+    } elseif ($commonSetting !== null && $commonConfig !== null) {
+        throw new DomainException("The saved grade-level timetable is incomplete; no sections were created.");
+    } elseif ($commonConfig !== null) {
+        $stage = "grade_timetable_create";
         $settingId = insert_grade_timetable_configuration(
             $conn,
             $commonConfig,
@@ -210,56 +260,40 @@ try {
             $commonPeriods
         );
         $appliedPeriods = $commonPeriods;
-    } else {
-        $commonSettingStmt = $conn->prepare(
-            "SELECT setting_id, generated
-             FROM timetable_settings
-             WHERE grade_level = ? AND section_id IS NULL
-             LIMIT 1
-             FOR UPDATE"
-        );
-        if (!$commonSettingStmt) {
-            throw new RuntimeException("Could not check the existing grade-level timetable.");
-        }
-        $commonSettingStmt->bind_param("i", $gradeLevel);
-        if (!$commonSettingStmt->execute()) {
-            $commonSettingStmt->close();
-            throw new RuntimeException("Could not check the existing grade-level timetable.");
-        }
-        $commonSettingResult = $commonSettingStmt->get_result();
-        if ($commonSettingResult->num_rows === 1) {
-            $commonSetting = $commonSettingResult->fetch_assoc();
-            $settingId = (int)$commonSetting["setting_id"];
-            if ($commonSetting["generated"] === "Yes") {
-                if (!apply_grade_timetable_to_new_sections(
-                    $conn,
-                    $gradeLevel,
-                    $createdSectionIds,
-                    $settingId
-                )) {
-                    throw new DomainException("The saved grade-level timetable has an incomplete subject list.");
-                }
-                $appliedPeriods = load_grade_timetable_periods($conn, $settingId);
-            }
-        }
-        $commonSettingResult->free();
-        $commonSettingStmt->close();
     }
 
     $duplicateCheck->close();
     $insertSection->close();
+    if (count($createdSections) !== count($sections)) {
+        throw new RuntimeException("Not all requested sections were created.");
+    }
+    $stage = "transaction_commit";
     if (!$conn->commit()) {
         throw new RuntimeException("Could not commit section creation.");
     }
+    $transactionStarted = false;
 } catch (DomainException $exception) {
-    $conn->rollback();
+    if ($transactionStarted) {
+        $conn->rollBack();
+    }
     section_creation_error(409, $exception->getMessage(), $conn);
 } catch (InvalidArgumentException $exception) {
-    $conn->rollback();
+    if ($transactionStarted) {
+        $conn->rollBack();
+    }
     section_creation_error(400, $exception->getMessage(), $conn);
 } catch (Throwable $exception) {
-    $conn->rollback();
-    error_log("Section creation failed: " . $exception->getMessage());
+    if ($transactionStarted) {
+        $conn->rollBack();
+    }
+    $sqlState = (string)$exception->getCode();
+    if (preg_match('/\A[A-Z0-9]{5}\z/i', $sqlState) !== 1) {
+        $sqlState = "n/a";
+    }
+    error_log(
+        "Section creation failed during " . $stage . " ("
+        . get_class($exception) . ", SQLSTATE " . $sqlState . ")."
+    );
     section_creation_error(500, "Section creation could not be completed. No sections were saved.", $conn);
 }
 

@@ -254,6 +254,7 @@ function decrypt_student_identity(array $row): array
 function student_start_session(): void
 {
     if (session_status() === PHP_SESSION_ACTIVE) {
+        ocr_capture_request_session_id();
         return;
     }
 
@@ -268,19 +269,33 @@ function student_start_session(): void
         "samesite" => $production ? "None" : "Strict"
     ]);
     session_start();
+    ocr_capture_request_session_id();
 }
 
-function student_login_session(array $student): void
+function student_login_session(array $student, ?PDO $connection = null): void
 {
     student_start_session();
     $studentId = (int)$student["student_id"];
-    $pendingOcrUploads = ocr_pending_uploads_for_student_login($studentId);
+    $previousSessionHash = ocr_session_owner_hash();
+    $pendingOcrUploads = ocr_pending_uploads_for_student_login(
+        $studentId,
+        $connection,
+        $previousSessionHash
+    );
     $_SESSION = [];
     session_regenerate_id(true);
     $_SESSION["student_id"] = $studentId;
     $_SESSION["must_change_password"] = (int)$student["must_change_password"];
     if ($pendingOcrUploads !== []) {
         $_SESSION["ocr_uploads"] = $pendingOcrUploads;
+    }
+    if ($connection !== null) {
+        ocr_migrate_durable_uploads_to_student(
+            $connection,
+            $studentId,
+            $previousSessionHash,
+            ocr_session_owner_hash(session_id())
+        );
     }
 }
 

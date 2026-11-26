@@ -101,7 +101,7 @@ foreach ($fileFields as $field => $configuration) {
         $conn->close();
         exit;
     }
-    $upload = ocr_get_student_session_upload($providedName, $studentId);
+    $upload = ocr_get_student_session_upload($providedName, $studentId, $conn);
     if ($upload === null) {
         http_response_code(400);
         echo json_encode(["success" => false, "message" => ucfirst(str_replace("_", " ", $field)) . " is missing. Please re-upload."]);
@@ -413,6 +413,11 @@ try {
 
 foreach ($enrollmentSourceReferences as $reference => $providedName) {
     unset($_SESSION["ocr_uploads"][$providedName]);
+    try {
+        ocr_delete_student_upload_reference($conn, $providedName, $reference, $studentId);
+    } catch (Throwable $exception) {
+        error_log("Consumed OCR upload reference could not be removed.");
+    }
     try {
         supabase_storage_delete($reference);
     } catch (Throwable $exception) {

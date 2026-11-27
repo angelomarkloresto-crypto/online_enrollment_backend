@@ -104,6 +104,10 @@ foreach ($fileFields as $field => $configuration) {
     }
     $upload = ocr_get_student_session_upload($providedName, $studentId, $conn);
     if ($upload === null) {
+        error_log(
+            "Enrollment document lookup failed: phase=submit reason=reference_not_resolved_for_authenticated_student field="
+            . $field
+        );
         http_response_code(400);
         echo json_encode(["success" => false, "message" => ucfirst(str_replace("_", " ", $field)) . " is missing. Please re-upload."]);
         $conn->close();

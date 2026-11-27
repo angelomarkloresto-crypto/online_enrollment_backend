@@ -320,13 +320,24 @@ try {
         $sourceFile = $sourceFiles[$field];
         $objectPath = "enrollments/" . $enrollmentId . "/" . $configuration["type"]
             . "-" . bin2hex(random_bytes(16)) . "." . $sourceFile["extension"];
-        $reference = supabase_storage_upload_file(
-            "student-documents",
-            $objectPath,
-            $sourceFile["path"],
-            $sourceFile["mime"],
-            10 * 1024 * 1024
-        );
+        try {
+            $reference = supabase_storage_upload_file(
+                "student-documents",
+                $objectPath,
+                $sourceFile["path"],
+                $sourceFile["mime"],
+                10 * 1024 * 1024
+            );
+        } catch (SupabaseStorageHttpException $exception) {
+            error_log(
+                "Enrollment requirement Storage upload failed"
+                . " (bucket=student-documents, requirement=" . $field
+                . ", status=" . $exception->httpStatus
+                . ", code=" . $exception->diagnosticCode
+                . ", diagnostic=" . $exception->diagnosticMessage . ")."
+            );
+            throw $exception;
+        }
         $uploadedReferences[] = $reference;
         $requirementPaths[$field] = $reference;
     }

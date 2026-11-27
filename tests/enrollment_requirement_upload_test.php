@@ -210,6 +210,34 @@ assert_enrollment_upload(
     strpos($submitSource, '"student-documents"') !== false,
     "Final enrollment files must be stored in the existing private documents bucket."
 );
+$bucketFailure = supabase_storage_error_diagnostic(json_encode([
+    "statusCode" => "404",
+    "error" => "Bucket not found",
+    "message" => "Bucket not found"
+]));
+assert_enrollment_upload(
+    $bucketFailure === [
+        "code" => "bucket_not_found",
+        "message" => "The Storage bucket was not found."
+    ],
+    "A missing enrollment bucket must produce a safe diagnostic."
+);
+assert_enrollment_upload(
+    strpos($submitSource, 'catch (SupabaseStorageHttpException $exception)') !== false
+        && strpos($submitSource, '" (bucket=student-documents, requirement="') !== false
+        && strpos($submitSource, '$exception->httpStatus') !== false
+        && strpos($submitSource, '$exception->diagnosticCode') !== false
+        && strpos($submitSource, '$exception->diagnosticMessage') !== false
+        && strpos($submitSource, '$exception->getMessage()') !== false,
+    "Enrollment Storage failures must log safe status and sanitized diagnostics, then preserve failure handling."
+);
+assert_enrollment_upload(
+    strpos($submitSource, '"enrollments/" . $enrollmentId . "/"') !== false
+        && strpos($submitSource, '"-" . bin2hex(random_bytes(16))') !== false
+        && $storagePosition < $requirementsPosition
+        && $requirementsPosition < $commitPosition,
+    "Successful enrollment document writes must retain the existing object path and transactional order."
+);
 
 session_write_close();
 echo "Enrollment requirement upload tests passed." . PHP_EOL;

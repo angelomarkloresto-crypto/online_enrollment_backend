@@ -27,6 +27,7 @@ const SAFE_ERROR_CODES = new Set([
   "OTHER",
   "PROBE_TIMEOUT",
   "TCP_FAILED",
+  "TOKEN_MISSING",
   "UND_ERR_ABORTED",
   "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_CONNECT_TIMEOUT",
@@ -196,6 +197,38 @@ function proxyVariablesPresent(environment) {
   );
 }
 
+function safeProviderCode(value) {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d{1,9}$/.test(value)
+        ? Number(value)
+        : null;
+
+  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 999999999
+    ? parsed
+    : null;
+}
+
+async function providerCodeFromResponse(response) {
+  const contentType = response?.headers?.get?.("content-type") ?? "";
+  if (
+    typeof contentType !== "string" ||
+    !/^(application\/json|application\/[^;]+\+json)(?:\s*;|$)/i.test(contentType)
+  ) {
+    return null;
+  }
+
+  try {
+    const payload = await response.clone().json();
+    return payload && typeof payload === "object" && !Array.isArray(payload)
+      ? safeProviderCode(payload.code)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function invalidTargetResult(nodeVersion, hasProxyVariables) {
   return {
     node_version: nodeVersion,
@@ -206,6 +239,7 @@ function invalidTargetResult(nodeVersion, hasProxyVariables) {
     tls: failedPhase("INVALID_BASE_URL"),
     http_status: null,
     fetch_error_code: "INVALID_BASE_URL",
+    request_check: "not_run",
   };
 }
 
@@ -225,6 +259,10 @@ export async function diagnosePaddleOcrConnectivity({
       ? environment.PADDLEOCR_BASE_URL.trim()
       : DEFAULT_BASE_URL;
   const target = resolveTarget(configuredBase);
+  const accessToken =
+    typeof environment.PADDLEOCR_ACCESS_TOKEN === "string"
+      ? environment.PADDLEOCR_ACCESS_TOKEN.trim()
+      : "";
 
   if (!target) {
     return invalidTargetResult(nodeVersion, hasProxyVariables);
@@ -254,52 +292,82 @@ export async function diagnosePaddleOcrConnectivity({
     );
 
   let httpStatus = null;
-  const fetchResult = await runPhase(async (signal) => {
-    if (typeof fetchImpl !== "function") {
-      const error = new Error();
-      error.code = "OTHER";
-      throw error;
-    }
-    let response = null;
-    let bodyCancellationStarted = false;
-    const cancelResponseBody = () => {
-      if (
-        bodyCancellationStarted ||
-        typeof response?.body?.cancel !== "function"
-      ) {
-        return Promise.resolve();
-      }
-
-      bodyCancellationStarted = true;
-      try {
-        return Promise.resolve(response.body.cancel()).catch(() => {});
-      } catch {
-        return Promise.resolve();
-      }
-    };
-    const cancelBodyOnAbort = () => {
-      void cancelResponseBody();
-    };
-    signal.addEventListener("abort", cancelBodyOnAbort, { once: true });
-    try {
-      response = await fetchImpl(target.endpoint, {
-        method: "GET",
-        signal,
-      });
-      if (!Number.isInteger(response?.status)
-          || response.status < 100
-          || response.status > 599) {
+  let providerCode = null;
+  let fetchErrorCode = null;
+  let requestCheck = "token_missing";
+  if (accessToken !== "") {
+    const fetchResult = await runPhase(async (signal) => {
+      if (typeof fetchImpl !== "function") {
         const error = new Error();
         error.code = "OTHER";
         throw error;
       }
+      let response = null;
+      let bodyCancellationStarted = false;
+      const cancelResponseBody = () => {
+        if (
+          bodyCancellationStarted ||
+          typeof response?.body?.cancel !== "function"
+        ) {
+          return Promise.resolve();
+        }
 
-      httpStatus = response.status;
-    } finally {
-      signal.removeEventListener("abort", cancelBodyOnAbort);
-      await cancelResponseBody();
+        bodyCancellationStarted = true;
+        try {
+          return Promise.resolve(response.body.cancel()).catch(() => {});
+        } catch {
+          return Promise.resolve();
+        }
+      };
+      const cancelBodyOnAbort = () => {
+        void cancelResponseBody();
+      };
+      signal.addEventListener("abort", cancelBodyOnAbort, { once: true });
+      const form = new FormData();
+      form.set("model", "PaddleOCR-VL-1.6");
+      form.set("optionalPayload", "{}");
+      try {
+        response = await fetchImpl(target.endpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: form,
+          signal,
+        });
+        if (!Number.isInteger(response?.status)
+            || response.status < 100
+            || response.status > 599) {
+          const error = new Error();
+          error.code = "OTHER";
+          throw error;
+        }
+
+        httpStatus = response.status;
+        providerCode = await providerCodeFromResponse(response);
+      } finally {
+        signal.removeEventListener("abort", cancelBodyOnAbort);
+        await cancelResponseBody();
+      }
+    }, timeoutMs);
+
+    if (fetchResult.phase.status === "success") {
+      requestCheck =
+        httpStatus === 400 || httpStatus === 422
+          ? "validation_rejected"
+          : httpStatus === 401 || httpStatus === 403
+            ? "authentication_rejected"
+            : httpStatus >= 200 && httpStatus < 300 &&
+                providerCode !== null && providerCode !== 0
+              ? "provider_rejected"
+            : httpStatus >= 200 && httpStatus < 300
+              ? "unexpected_success"
+              : "other_http_response";
+    } else {
+      fetchErrorCode = fetchResult.phase.error_code;
+      requestCheck = "network_error";
     }
-  }, timeoutMs);
+  } else {
+    fetchErrorCode = "TOKEN_MISSING";
+  }
 
   return {
     node_version: nodeVersion,
@@ -308,11 +376,10 @@ export async function diagnosePaddleOcrConnectivity({
     dns: dnsResult.phase,
     tcp: tcpResult.phase,
     tls: tlsResult.phase,
-    http_status: fetchResult.phase.status === "success" ? httpStatus : null,
-    fetch_error_code:
-      fetchResult.phase.status === "failure"
-        ? fetchResult.phase.error_code
-        : null,
+    http_status: requestCheck === "network_error" ? null : httpStatus,
+    provider_code: requestCheck === "network_error" ? null : providerCode,
+    fetch_error_code: fetchErrorCode,
+    request_check: requestCheck,
   };
 }
 
@@ -325,7 +392,9 @@ function fallbackResult() {
     tcp: failedPhase("OTHER"),
     tls: failedPhase("OTHER"),
     http_status: null,
+    provider_code: null,
     fetch_error_code: "OTHER",
+    request_check: "network_error",
   };
 }
 

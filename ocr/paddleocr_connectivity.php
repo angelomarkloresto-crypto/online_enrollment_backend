@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . "/../config/paddleocr_connectivity.php";
+require_once __DIR__ . "/../config/paddleocr.php";
 require_once __DIR__ . "/../config/paddleocr_process.php";
 
 header("Content-Type: application/json; charset=UTF-8");
@@ -48,6 +49,7 @@ if ($scriptPath === false || !is_file($scriptPath)) {
     ]);
 }
 
+$accessToken = paddleocr_load_access_token();
 $nodeExecutable = getenv("NODE_BINARY");
 if (!is_string($nodeExecutable) || trim($nodeExecutable) === "") {
     $nodeExecutable = "node";
@@ -55,7 +57,8 @@ if (!is_string($nodeExecutable) || trim($nodeExecutable) === "") {
 
 $sourceEnvironment = getenv();
 $childEnvironment = paddleocr_connectivity_child_environment(
-    is_array($sourceEnvironment) ? $sourceEnvironment : []
+    is_array($sourceEnvironment) ? $sourceEnvironment : [],
+    $accessToken
 );
 
 try {

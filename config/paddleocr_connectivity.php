@@ -66,6 +66,7 @@ function paddleocr_connectivity_error_code(mixed $code): ?string
         "OTHER",
         "PROBE_TIMEOUT",
         "TCP_FAILED",
+        "TOKEN_MISSING",
         "UNAUTHORIZED",
         "UND_ERR_ABORTED",
         "UND_ERR_BODY_TIMEOUT",
@@ -80,7 +81,21 @@ function paddleocr_connectivity_error_code(mixed $code): ?string
         : null;
 }
 
-function paddleocr_connectivity_child_environment(array $source): array
+function paddleocr_connectivity_provider_code(mixed $code): ?int
+{
+    if (is_string($code) && preg_match('/^[0-9]{1,9}$/', $code) === 1) {
+        $code = (int)$code;
+    }
+
+    return is_int($code) && $code >= 0 && $code <= 999999999
+        ? $code
+        : null;
+}
+
+function paddleocr_connectivity_child_environment(
+    array $source,
+    ?string $accessToken = null
+): array
 {
     $allowedVariables = [
         "PATH",
@@ -117,6 +132,9 @@ function paddleocr_connectivity_child_environment(array $source): array
     }
 
     $environment["NODE_TLS_REJECT_UNAUTHORIZED"] = "1";
+    if (is_string($accessToken) && trim($accessToken) !== "") {
+        $environment["PADDLEOCR_ACCESS_TOKEN"] = trim($accessToken);
+    }
     return $environment;
 }
 
@@ -164,6 +182,24 @@ function paddleocr_connectivity_safe_result(mixed $result): ?array
     $fetchErrorCode = paddleocr_connectivity_error_code(
         $result["fetch_error_code"] ?? null
     );
+    $providerCode = paddleocr_connectivity_provider_code(
+        $result["provider_code"] ?? null
+    );
+    $requestCheck = $result["request_check"] ?? null;
+    $allowedRequestChecks = [
+        "authentication_rejected",
+        "network_error",
+        "other_http_response",
+        "provider_rejected",
+        "token_missing",
+        "unexpected_success",
+        "validation_rejected",
+        "not_run"
+    ];
+    if (!is_string($requestCheck)
+        || !in_array($requestCheck, $allowedRequestChecks, true)) {
+        return null;
+    }
     $isInvalidBaseUrl = $hostname === null
         && $fetchErrorCode === "INVALID_BASE_URL"
         && $dns["status"] === "failure"
@@ -188,6 +224,8 @@ function paddleocr_connectivity_safe_result(mixed $result): ?array
             && $result["http_status"] <= 599
                 ? $result["http_status"]
                 : null,
-        "fetch_error_code" => $fetchErrorCode
+        "provider_code" => $providerCode,
+        "fetch_error_code" => $fetchErrorCode,
+        "request_check" => $requestCheck
     ];
 }

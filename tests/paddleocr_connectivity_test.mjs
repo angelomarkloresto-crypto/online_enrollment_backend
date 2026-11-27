@@ -12,11 +12,12 @@ function successfulDependencies(overrides = {}) {
   };
 }
 
-test("reports successful DNS, TCP, TLS, and an unauthenticated HTTP response", async () => {
+test("sends a bounded authenticated multipart preflight without a file", async () => {
   const fetchCalls = [];
   const phaseOrder = [];
+  const accessToken = "fixture-access-token";
   const result = await diagnosePaddleOcrConnectivity({
-    environment: {},
+    environment: { PADDLEOCR_ACCESS_TOKEN: accessToken },
     nodeVersion: "v24.13.0",
     lookup: async () => {
       phaseOrder.push("dns");
@@ -35,21 +36,44 @@ test("reports successful DNS, TCP, TLS, and an unauthenticated HTTP response", a
     fetchImpl: async (url, options) => {
       phaseOrder.push("http");
       fetchCalls.push({ url: String(url), options });
-      return { status: 401, body: null };
+      return {
+        status: 200,
+        headers: { get: () => "application/json" },
+        clone: () => ({
+          json: async () => ({ code: 10002, msg: "safe to omit" }),
+        }),
+        body: { cancel: async () => {} },
+      };
     },
   });
 
   assert.equal(result.dns.status, "success");
   assert.equal(result.tcp.status, "success");
   assert.equal(result.tls.status, "success");
-  assert.equal(result.http_status, 401);
+  assert.equal(result.http_status, 200);
+  assert.equal(result.provider_code, 10002);
   assert.equal(result.fetch_error_code, null);
+  assert.equal(result.request_check, "provider_rejected");
   assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].options.method, "GET");
-  assert.equal(fetchCalls[0].options.body, undefined);
-  assert.equal(fetchCalls[0].options.headers, undefined);
+  assert.equal(fetchCalls[0].options.method, "POST");
+  assert.equal(
+    fetchCalls[0].options.headers.Authorization,
+    `Bearer ${accessToken}`,
+  );
+  assert.equal(fetchCalls[0].options.body instanceof FormData, true);
+  assert.deepEqual(
+    [...fetchCalls[0].options.body.keys()].sort(),
+    ["model", "optionalPayload"],
+  );
+  assert.equal(
+    fetchCalls[0].options.body.get("model"),
+    "PaddleOCR-VL-1.6",
+  );
+  assert.equal(fetchCalls[0].options.body.get("optionalPayload"), "{}");
   assert.match(fetchCalls[0].url, /\/api\/v2\/ocr\/jobs$/);
   assert.deepEqual(phaseOrder, ["dns", "tcp", "tls", "http"]);
+  assert.equal(JSON.stringify(result).includes(accessToken), false);
+  assert.equal(JSON.stringify(result).includes("safe to omit"), false);
 });
 
 test("reports a DNS failure using only an allowlisted code", async () => {
@@ -138,7 +162,7 @@ test("times out a stalled phase and does not increase its deadline", async () =>
 test("aborts a stalled HTTP fetch when its phase times out", async () => {
   let fetchSignal;
   const result = await diagnosePaddleOcrConnectivity({
-    environment: {},
+    environment: { PADDLEOCR_ACCESS_TOKEN: "fixture-token" },
     timeoutMs: 10,
     ...successfulDependencies({
       fetchImpl: (_url, { signal }) => {
@@ -161,7 +185,7 @@ test("aborts a stalled HTTP fetch when its phase times out", async () => {
 test("cancels the HTTP response body when body disposal stalls past timeout", async () => {
   let bodyCancellationObserved = false;
   const result = await diagnosePaddleOcrConnectivity({
-    environment: {},
+    environment: { PADDLEOCR_ACCESS_TOKEN: "fixture-token" },
     timeoutMs: 10,
     ...successfulDependencies({
       fetchImpl: async () => ({
@@ -193,6 +217,7 @@ test("reports HTTP status and proxy-variable presence without values or bodies",
     ...successfulDependencies({
       fetchImpl: async () => ({
         status: 503,
+        headers: { get: () => "text/plain" },
         body: {
           cancel: async () => {
             bodyCancellationObserved = true;
@@ -205,6 +230,8 @@ test("reports HTTP status and proxy-variable presence without values or bodies",
 
   assert.equal(result.proxy_variables_present, true);
   assert.equal(result.http_status, 503);
+  assert.equal(result.provider_code, null);
+  assert.equal(result.request_check, "other_http_response");
   assert.equal(bodyCancellationObserved, true);
   assert.equal(JSON.stringify(result).includes(proxyValue), false);
   assert.equal(JSON.stringify(result).includes(secretValue), false);
@@ -266,6 +293,7 @@ test("allows only the approved PaddleOCR hostname and uses its fixed probe route
   const result = await diagnosePaddleOcrConnectivity({
     environment: {
       PADDLEOCR_BASE_URL: "https://PADDLEOCR.AISTUDIO-APP.COM:443/",
+      PADDLEOCR_ACCESS_TOKEN: "fixture-token",
     },
     ...successfulDependencies({
       fetchImpl: async (url) => {
@@ -280,6 +308,46 @@ test("allows only the approved PaddleOCR hostname and uses its fixed probe route
     fetchedUrl,
     "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
   );
+});
+
+test("does not submit without a provider token", async () => {
+  let fetchCalled = false;
+  const result = await diagnosePaddleOcrConnectivity({
+    environment: {},
+    ...successfulDependencies({
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return { status: 400 };
+      },
+    }),
+  });
+
+  assert.equal(fetchCalled, false);
+  assert.equal(result.http_status, null);
+  assert.equal(result.fetch_error_code, "TOKEN_MISSING");
+  assert.equal(result.request_check, "token_missing");
+});
+
+test("reports a socket failure from the authenticated POST without retrying", async () => {
+  let attempts = 0;
+  const result = await diagnosePaddleOcrConnectivity({
+    environment: { PADDLEOCR_ACCESS_TOKEN: "fixture-token" },
+    ...successfulDependencies({
+      fetchImpl: async () => {
+        attempts += 1;
+        throw Object.assign(new Error("other side closed"), {
+          cause: Object.assign(new Error("other side closed"), {
+            code: "UND_ERR_SOCKET",
+          }),
+        });
+      },
+    }),
+  });
+
+  assert.equal(attempts, 1);
+  assert.equal(result.http_status, null);
+  assert.equal(result.fetch_error_code, "UND_ERR_SOCKET");
+  assert.equal(result.request_check, "network_error");
 });
 
 test("reports invalid configured host without exposing it", async () => {

@@ -84,6 +84,7 @@ register_shutdown_function(static function () use (&$enrollmentTempFiles): void 
     }
 });
 $sourceFiles = [];
+$uploadOwnershipDiagnosticEnabled = ocr_upload_ownership_diagnostic_enabled();
 foreach ($fileFields as $field => $configuration) {
     $providedName = trim((string)($data[$field] ?? ""));
     if ($providedName === "") {
@@ -102,14 +103,17 @@ foreach ($fileFields as $field => $configuration) {
         $conn->close();
         exit;
     }
-    $upload = ocr_get_student_session_upload($providedName, $studentId, $conn);
+    $documentLookupResult = ocr_lookup_enrollment_document_for_submission(
+        $field,
+        $providedName,
+        $studentId,
+        $conn
+    );
+    $upload = $documentLookupResult["upload"];
     if ($upload === null) {
-        error_log(
-            "Enrollment document lookup failed: phase=submit reason=reference_not_resolved_for_authenticated_student field="
-            . $field
-        );
-        http_response_code(400);
-        echo json_encode(["success" => false, "message" => ucfirst(str_replace("_", " ", $field)) . " is missing. Please re-upload."]);
+        $missingDocumentResponse = $documentLookupResult["missing_response"];
+        http_response_code($missingDocumentResponse["status"]);
+        echo json_encode($missingDocumentResponse["payload"]);
         $conn->close();
         exit;
     }
@@ -154,6 +158,9 @@ foreach ($fileFields as $field => $configuration) {
         "reference" => $reference
     ];
     $enrollmentSourceReferences[$reference] = $providedName;
+}
+if ($uploadOwnershipDiagnosticEnabled) {
+    ocr_clear_upload_ownership_diagnostic_migration_state();
 }
 
 if (!$conn->begin_transaction()) {

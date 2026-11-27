@@ -275,6 +275,11 @@ function student_start_session(): void
 function student_login_session(array $student, ?PDO $connection = null): void
 {
     student_start_session();
+    $diagnosticEnabled = ocr_upload_ownership_diagnostic_enabled();
+    if ($diagnosticEnabled) {
+        ocr_clear_upload_ownership_diagnostic_migration_state();
+    }
+
     $studentId = (int)$student["student_id"];
     $previousSessionHash = ocr_session_owner_hash();
     $pendingOcrUploads = ocr_pending_uploads_for_student_login(
@@ -289,12 +294,55 @@ function student_login_session(array $student, ?PDO $connection = null): void
     if ($pendingOcrUploads !== []) {
         $_SESSION["ocr_uploads"] = $pendingOcrUploads;
     }
+
+    $aggregateEligibleUploadsFound = $pendingOcrUploads !== [];
     if ($connection !== null) {
-        ocr_migrate_durable_uploads_to_student(
-            $connection,
-            $studentId,
-            $previousSessionHash,
-            ocr_session_owner_hash(session_id())
+        try {
+            $updatedRows = ocr_migrate_durable_uploads_to_student(
+                $connection,
+                $studentId,
+                $previousSessionHash,
+                ocr_session_owner_hash(session_id())
+            );
+            if ($diagnosticEnabled) {
+                $aggregateRegistryRowsUpdated = $updatedRows === null
+                    ? null
+                    : $updatedRows > 0;
+                if ($updatedRows === null) {
+                    $aggregateOutcomeCode = "AGGREGATE_UPDATE_SKIPPED";
+                } elseif ($updatedRows > 0 && $aggregateEligibleUploadsFound) {
+                    $aggregateOutcomeCode = "AGGREGATE_ROWS_UPDATED_WITH_ELIGIBLE_UPLOADS_PRESENT";
+                } elseif ($updatedRows > 0) {
+                    $aggregateOutcomeCode = "AGGREGATE_ROWS_UPDATED_WITHOUT_ELIGIBLE_UPLOADS";
+                } elseif ($aggregateEligibleUploadsFound) {
+                    $aggregateOutcomeCode = "AGGREGATE_ELIGIBLE_UPLOADS_NOT_UPDATED";
+                } else {
+                    $aggregateOutcomeCode = "NO_AGGREGATE_ELIGIBLE_UPLOADS_OR_ROWS_UPDATED";
+                }
+                ocr_store_upload_ownership_diagnostic_migration_state(
+                    $aggregateEligibleUploadsFound,
+                    $aggregateRegistryRowsUpdated,
+                    $updatedRows !== null,
+                    $aggregateOutcomeCode
+                );
+            }
+        } catch (Throwable $exception) {
+            if ($diagnosticEnabled) {
+                ocr_store_upload_ownership_diagnostic_migration_state(
+                    $aggregateEligibleUploadsFound,
+                    null,
+                    false,
+                    "AGGREGATE_UPDATE_FAILED"
+                );
+            }
+            throw $exception;
+        }
+    } elseif ($diagnosticEnabled) {
+        ocr_store_upload_ownership_diagnostic_migration_state(
+            $aggregateEligibleUploadsFound,
+            null,
+            false,
+            "AGGREGATE_UPDATE_SKIPPED"
         );
     }
 }

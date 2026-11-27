@@ -12,11 +12,17 @@ function assert_ocr_upload_pipeline(bool $condition, string $message): void
 
 $connection = new PDO("sqlite::memory:");
 $connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$connection->exec("PRAGMA foreign_keys = ON");
+$connection->exec(
+    "CREATE TABLE students (
+        student_id INTEGER PRIMARY KEY
+    )"
+);
 $connection->exec(
     "CREATE TABLE ocr_upload_references (
         filename VARCHAR(48) PRIMARY KEY,
         storage_reference VARCHAR(255) NOT NULL,
-        student_id INTEGER NULL,
+        student_id INTEGER NULL REFERENCES students(student_id) ON DELETE CASCADE,
         session_id_hash CHAR(64) NOT NULL,
         created_at INTEGER NOT NULL
     )"
@@ -40,15 +46,75 @@ ocr_upload_and_store_session_reference(
     }
 );
 $stored = $connection->query(
-    "SELECT filename, storage_reference FROM ocr_upload_references"
+    "SELECT filename, storage_reference, student_id, session_id_hash
+     FROM ocr_upload_references"
 )->fetch(PDO::FETCH_ASSOC);
 assert_ocr_upload_pipeline(
     $phases === ["storage_request", "registry_rebind", "registry_persist", "session_registry"]
         && is_array($stored)
         && $stored["filename"] === $filename
         && $stored["storage_reference"] === $reference
+        && $stored["student_id"] === null
         && ocr_get_session_upload($filename, $connection) !== null,
-    "A successful Storage result must pass through durable registry persistence."
+    "An unregistered applicant must persist a session-owned reference with a NULL student ID."
+);
+
+$connection->exec("INSERT INTO students (student_id) VALUES (42)");
+$authenticatedSessionHash = hash("sha256", "authenticated-session");
+ocr_migrate_durable_uploads_to_student(
+    $connection,
+    42,
+    (string)$stored["session_id_hash"],
+    $authenticatedSessionHash
+);
+$migrated = $connection->query(
+    "SELECT student_id, session_id_hash FROM ocr_upload_references WHERE filename = "
+    . $connection->quote($filename)
+)->fetch(PDO::FETCH_ASSOC);
+assert_ocr_upload_pipeline(
+    is_array($migrated)
+        && (int)$migrated["student_id"] === 42
+        && $migrated["session_id_hash"] === $authenticatedSessionHash,
+    "A pre-registration upload must be associable with its student after login."
+);
+
+$existingStudentFilename = "report_cccccccccccccccccccccccccccccccc.jpg";
+$existingStudentReference = ocr_expected_report_card_reference($existingStudentFilename);
+$_SESSION["student_id"] = 42;
+ocr_upload_and_store_session_reference(
+    $existingStudentFilename,
+    $existingStudentReference,
+    static fn(): string => $existingStudentReference,
+    $connection
+);
+$existingStudentUpload = $connection->query(
+    "SELECT student_id FROM ocr_upload_references WHERE filename = "
+    . $connection->quote($existingStudentFilename)
+)->fetch(PDO::FETCH_ASSOC);
+assert_ocr_upload_pipeline(
+    is_array($existingStudentUpload)
+        && (int)$existingStudentUpload["student_id"] === 42,
+    "OCR uploads from an existing student must retain the verified student ID."
+);
+
+$staleStudentFilename = "report_dddddddddddddddddddddddddddddddd.jpg";
+$staleStudentReference = ocr_expected_report_card_reference($staleStudentFilename);
+$_SESSION["student_id"] = 999;
+ocr_upload_and_store_session_reference(
+    $staleStudentFilename,
+    $staleStudentReference,
+    static fn(): string => $staleStudentReference,
+    $connection
+);
+$staleStudentUpload = $connection->query(
+    "SELECT student_id FROM ocr_upload_references WHERE filename = "
+    . $connection->quote($staleStudentFilename)
+)->fetch(PDO::FETCH_ASSOC);
+assert_ocr_upload_pipeline(
+    is_array($staleStudentUpload)
+        && $staleStudentUpload["student_id"] === null
+        && ocr_get_session_upload($staleStudentFilename, $connection) !== null,
+    "A stale session student ID must not violate the foreign key or lose session ownership."
 );
 
 $failedPhases = [];

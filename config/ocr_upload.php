@@ -119,6 +119,22 @@ function ocr_store_durable_upload(
         || ($studentId !== null && $studentId < 1)) {
         throw new InvalidArgumentException("Invalid OCR upload ownership or reference.");
     }
+    if ($studentId !== null) {
+        $student = $connection->prepare(
+            "SELECT 1 FROM students WHERE student_id = ? LIMIT 1"
+        );
+        if (!$student || !$student->execute([$studentId])) {
+            throw new RuntimeException("The OCR upload student could not be verified.");
+        }
+        $studentExists = $student->fetchColumn() !== false;
+        $student->closeCursor();
+        if (!$studentExists) {
+            error_log(
+                "OCR upload session references a missing student; keeping the upload session-owned."
+            );
+            $studentId = null;
+        }
+    }
     $sessionHash = $sessionHash ?? ocr_session_owner_hash(session_id());
     if ($sessionHash === null || preg_match('/\A[a-f0-9]{64}\z/', $sessionHash) !== 1) {
         throw new RuntimeException("The OCR upload session could not be identified.");

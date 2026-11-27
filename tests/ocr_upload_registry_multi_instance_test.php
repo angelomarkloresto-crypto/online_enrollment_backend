@@ -60,6 +60,7 @@ if (($argv[1] ?? null) === "--worker") {
         }
 
         $connection = new PDO("sqlite:" . $databasePath);
+        $connection->exec("PRAGMA foreign_keys = ON");
         ini_set("session.save_path", $sessionPath);
         $_COOKIE[session_name()] = $requestSessionId;
         student_start_session();
@@ -121,11 +122,18 @@ if (!mkdir($root) && !is_dir($root)) {
 $databasePath = $root . DIRECTORY_SEPARATOR . "registry.sqlite";
 $connection = new PDO("sqlite:" . $databasePath);
 $connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$connection->exec("PRAGMA foreign_keys = ON");
+$connection->exec(
+    "CREATE TABLE students (
+        student_id INTEGER PRIMARY KEY
+    )"
+);
+$connection->exec("INSERT INTO students (student_id) VALUES (13), (14)");
 $connection->exec(
     "CREATE TABLE ocr_upload_references (
         filename VARCHAR(48) PRIMARY KEY,
         storage_reference VARCHAR(255) NOT NULL,
-        student_id INTEGER NULL,
+        student_id INTEGER NULL REFERENCES students(student_id) ON DELETE CASCADE,
         session_id_hash CHAR(64) NOT NULL,
         created_at INTEGER NOT NULL
     )"

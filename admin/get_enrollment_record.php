@@ -5,6 +5,7 @@ require_once "../config/admin_auth.php";
 require_once "../config/student_data_protection.php";
 require_once "../config/enrollment_periods.php";
 require_once "../config/enrollment_learner_information.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 header("Cache-Control: private, no-store");
@@ -33,7 +34,12 @@ $stmt = $conn->prepare(
             s.email_ciphertext, s.email_nonce, s.email_tag,
             s.first_name, s.middle_name, s.last_name, s.extension_name,
             s.date_of_birth, s.sex, s.age, s.created_at AS account_created_at,
-            e.enrollment_id, e.enrollment_period_id, e.school_year, e.semester,
+            e.enrollment_id, e.enrollment_period_id, e.school_year,
+            CASE
+                WHEN e.grade_level BETWEEN 11 AND 12
+                THEN COALESCE(e.semester, p.semester)
+                ELSE NULL
+            END AS semester,
             e.student_type, e.grade_level, e.strand_id, e.level_type,
             e.average_grade, e.ocr_average, e.ocr_status, e.enrollment_status,
             e.enrollment_mode, e.rejection_reason, e.section_id, e.submitted_at,
@@ -75,6 +81,11 @@ if (!$record) {
     $conn->close();
     exit;
 }
+$storedSemester = $record["semester"];
+$record["semester"] = enrollment_semester_for_display(
+    (int)$record["grade_level"],
+    $record["semester"]
+);
 
 $requirementStmt = $conn->prepare(
     "SELECT report_card_front, report_card_back, psa_birth_certificate,
@@ -188,15 +199,22 @@ if ($record["enrollment_period_id"] === null) {
         exit;
     }
     $legacySchoolYear = $record["school_year"];
-    $legacySemester = $record["semester"];
+    $legacySemester = $storedSemester;
     $attempts->bind_param("iss", $studentId, $legacySchoolYear, $legacySemester);
 } else {
     $attempts = $conn->prepare(
-        "SELECT enrollment_id, enrollment_period_id, school_year, semester, grade_level,
-                enrollment_status, rejection_reason, submitted_at, section_id
-         FROM enrollments
-         WHERE student_id = ? AND enrollment_period_id = ?
-         ORDER BY submitted_at, enrollment_id"
+        "SELECT e.enrollment_id, e.enrollment_period_id, e.school_year,
+                CASE
+                    WHEN e.grade_level BETWEEN 11 AND 12
+                    THEN COALESCE(e.semester, p.semester)
+                    ELSE NULL
+                END AS semester,
+                e.grade_level,
+                e.enrollment_status, e.rejection_reason, e.submitted_at, e.section_id
+         FROM enrollments e
+         LEFT JOIN enrollment_periods p ON p.enrollment_period_id = e.enrollment_period_id
+         WHERE e.student_id = ? AND e.enrollment_period_id = ?
+         ORDER BY e.submitted_at, e.enrollment_id"
     );
     if (!$attempts) {
         error_log("Enrollment attempt history prepare failed: " . $conn->error);
@@ -224,13 +242,20 @@ while ($attempt = $attemptResult->fetch_assoc()) {
         ? null
         : (int)$attempt["enrollment_period_id"];
     $attempt["grade_level"] = (int)$attempt["grade_level"];
+    $attempt["semester"] = enrollment_semester_for_display(
+        $attempt["grade_level"],
+        $attempt["semester"]
+    );
     $attempt["section_id"] = $attempt["section_id"] === null ? null : (int)$attempt["section_id"];
+    $attemptRequiresSemester = $attempt["grade_level"] >= 11;
     if ($attempt["enrollment_period_id"] === null
-        && (empty($attempt["school_year"]) || empty($attempt["semester"]))) {
+        && (empty($attempt["school_year"])
+            || ($attemptRequiresSemester && empty($attempt["semester"])))) {
         $attempt["period_label"] = "Legacy Enrollment – Period Not Recorded";
     } elseif ($attempt["enrollment_period_id"] === null) {
         $attempt["period_label"] = "Legacy Enrollment – "
-            . $attempt["school_year"] . " – " . $attempt["semester"];
+            . $attempt["school_year"]
+            . ($attempt["semester"] === null ? "" : " – " . $attempt["semester"]);
     }
     $attemptHistory[] = $attempt;
 }
@@ -250,10 +275,13 @@ $record["enrollment_period_id"] = $record["enrollment_period_id"] === null
     : (int)$record["enrollment_period_id"];
 $record["grade_level"] = (int)$record["grade_level"];
 $record["section_id"] = $record["section_id"] === null ? null : (int)$record["section_id"];
+$recordRequiresSemester = $record["grade_level"] >= 11;
 $record["period_label"] = $record["enrollment_period_id"] === null
-    ? ((empty($record["school_year"]) || empty($record["semester"]))
+    ? ((empty($record["school_year"])
+        || ($recordRequiresSemester && empty($record["semester"])))
         ? "Legacy Enrollment – Period Not Recorded"
-        : "Legacy Enrollment – " . $record["school_year"] . " – " . $record["semester"])
+        : "Legacy Enrollment – " . $record["school_year"]
+            . ($record["semester"] === null ? "" : " – " . $record["semester"]))
     : null;
 
 $requirementFields = [

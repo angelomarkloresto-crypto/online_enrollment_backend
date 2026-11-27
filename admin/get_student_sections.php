@@ -30,7 +30,7 @@ if (!$gradeLevel || $gradeLevel < 1
 $periodFilter = $periodId === null ? "" : " AND e2.enrollment_period_id = ?";
 $yearFilter = $periodId !== null || $schoolYear === "" ? "" : " AND e2.school_year = ?";
 $sql = "
-    SELECT sec.section_id, sec.section_name, sec.grade_level, sec.status,
+    SELECT sec.section_id, sec.section_name, sec.grade_level, sec.semester, sec.status,
            COUNT(e.enrollment_id) AS student_count
     FROM sections sec
     LEFT JOIN enrollments e
@@ -45,7 +45,7 @@ $sql = "
          LIMIT 1
      )
     WHERE sec.grade_level = ?
-    GROUP BY sec.section_id, sec.section_name, sec.grade_level, sec.status
+    GROUP BY sec.section_id, sec.section_name, sec.grade_level, sec.semester, sec.status
     ORDER BY sec.section_name, sec.section_id
 ";
 $stmt = $conn->prepare($sql);

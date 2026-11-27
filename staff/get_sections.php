@@ -38,6 +38,7 @@ $sql = "
         s.section_id,
         s.section_name,
         s.grade_level,
+        s.semester,
         s.strand_id,
         s.max_capacity,
         s.current_capacity,

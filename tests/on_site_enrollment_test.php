@@ -126,7 +126,8 @@ assert_on_site_enrollment(
     "The endpoint must derive the period and section instead of requiring user-selected IDs."
 );
 assert_on_site_enrollment(
-    strpos($endpoint, "find_heterogeneous_section(\$conn, \$gradeLevel, \$strandId, true)") !== false
+    strpos($endpoint, "find_heterogeneous_section(\$conn, \$gradeLevel, \$strandId, \$semester, true)") !== false
+        && strpos($endpoint, "section_matches_enrollment_semester(") !== false
         && strpos($endpoint, "CAST(? AS BYTEA) IS NOT NULL") !== false,
     "The endpoint must use the existing capacity-aware assignment helper and PostgreSQL-safe email lookup."
 );

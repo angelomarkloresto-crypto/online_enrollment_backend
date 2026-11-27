@@ -4,6 +4,7 @@ require_once "../config/db.php";
 require_once "../config/admin_auth.php";
 require_once "../config/student_data_protection.php";
 require_once "../config/enrollment_periods.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 header("Cache-Control: private, no-store");
@@ -55,12 +56,18 @@ $attemptNumber = $legacy
 $sql = "
     SELECT s.student_id, s.lrn_ciphertext, s.lrn_nonce, s.lrn_tag,
            s.first_name, s.middle_name, s.last_name, s.extension_name,
-           e.enrollment_id, e.enrollment_period_id, e.school_year, e.semester,
+           e.enrollment_id, e.enrollment_period_id, e.school_year,
+           CASE
+               WHEN e.grade_level BETWEEN 11 AND 12
+               THEN COALESCE(e.semester, ep.semester)
+               ELSE NULL
+           END AS semester,
            e.grade_level, e.enrollment_status, e.enrollment_mode, e.submitted_at,
            e.rejection_reason, e.section_id, sec.section_name, e.strand_id, st.strand_name,
            " . $attemptNumber . " AS attempt_number
     FROM enrollments e
     INNER JOIN students s ON s.student_id = e.student_id
+    LEFT JOIN enrollment_periods ep ON ep.enrollment_period_id = e.enrollment_period_id
     LEFT JOIN sections sec ON sec.section_id = e.section_id
     LEFT JOIN strands st ON st.strand_id = e.strand_id
     WHERE " . $periodFilter . $legacyFilter . " AND " . $sectionFilter . "
@@ -116,6 +123,10 @@ try {
             ? null
             : (int)$row["enrollment_period_id"];
         $row["grade_level"] = (int)$row["grade_level"];
+        $row["semester"] = enrollment_semester_for_display(
+            $row["grade_level"],
+            $row["semester"]
+        );
         $row["section_id"] = $row["section_id"] === null ? null : (int)$row["section_id"];
         $row["strand_id"] = $row["strand_id"] === null ? null : (int)$row["strand_id"];
         $row["section_name"] = $row["section_name"] ?? "Unassigned";

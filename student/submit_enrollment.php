@@ -5,6 +5,7 @@ require_once "../config/student_data_protection.php";
 require_once "../config/enrollment_periods.php";
 require_once "../config/enrollment_learner_information.php";
 require_once "../config/supabase_storage.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 $studentId = require_student_id_session($conn);
@@ -191,7 +192,7 @@ try {
     $semester = enrollment_period_submission_semester($period, $gradeLevel);
 
     $sectionCheck = $conn->prepare(
-        "SELECT grade_level, strand_id
+        "SELECT grade_level, strand_id, semester
          FROM sections
          WHERE section_id = ? AND status = 'active'
          FOR UPDATE"
@@ -208,6 +209,12 @@ try {
     $sectionCheck->close();
     if (!$section || (int)$section["grade_level"] !== $gradeLevel) {
         throw new InvalidArgumentException("The selected section does not belong to the eligible grade level.");
+    }
+    if (!section_matches_enrollment_semester($gradeLevel, $section["semester"] ?? null, $semester)) {
+        throw new InvalidArgumentException("The selected section does not match the enrollment semester.");
+    }
+    if ($gradeLevel >= 11 && ($strandId === null || (int)$section["strand_id"] !== $strandId)) {
+        throw new InvalidArgumentException("The selected section does not match the selected strand.");
     }
     if ($section["strand_id"] !== null) {
         if ($strandId !== null && (int)$section["strand_id"] !== $strandId) {

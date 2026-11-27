@@ -2,6 +2,7 @@
 include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/on_site_helpers.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 on_site_require_staff($conn);
@@ -22,6 +23,7 @@ $data = on_site_request_data();
 $sectionId = filter_var($data["section_id"] ?? null, FILTER_VALIDATE_INT);
 $sectionName = trim((string)($data["section_name"] ?? ""));
 $gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
+$semesterInput = $data["semester"] ?? null;
 $strandId = null;
 if (isset($data["strand_id"]) && trim((string)$data["strand_id"]) !== "") {
     $strandId = filter_var($data["strand_id"], FILTER_VALIDATE_INT);
@@ -33,10 +35,16 @@ if (!$sectionId || $sectionId < 1 || $sectionName === "" || strlen($sectionName)
     || ($strandId !== null && (!$strandId || $strandId < 1))) {
     update_section_error(400, "Section details are missing or invalid.", $conn);
 }
+if ($gradeLevel >= 11 && $strandId === null) {
+    update_section_error(400, "A strand is required for Grade 11 or Grade 12 sections.", $conn);
+}
 
 $conn->begin_transaction();
 $currentStmt = $conn->prepare(
-    "SELECT current_capacity FROM sections WHERE section_id = ? FOR UPDATE"
+    "SELECT grade_level, semester, current_capacity
+     FROM sections
+     WHERE section_id = ?
+     FOR UPDATE"
 );
 if (!$currentStmt) {
     $conn->rollback();
@@ -54,8 +62,23 @@ if ($currentResult->num_rows !== 1) {
     $conn->rollback();
     update_section_error(404, "Section was not found.", $conn);
 }
-$currentCapacity = (int)$currentResult->fetch_assoc()["current_capacity"];
+$currentSection = $currentResult->fetch_assoc();
+$currentGradeLevel = (int)$currentSection["grade_level"];
+$currentSemester = $currentSection["semester"];
+$currentCapacity = (int)$currentSection["current_capacity"];
 $currentStmt->close();
+try {
+    $semester = section_semester_for_update(
+        $gradeLevel,
+        $semesterInput,
+        array_key_exists("semester", $data),
+        $currentGradeLevel,
+        $currentSemester
+    );
+} catch (InvalidArgumentException $exception) {
+    $conn->rollback();
+    update_section_error(400, $exception->getMessage(), $conn);
+}
 if ($maxCapacity < $currentCapacity) {
     $conn->rollback();
     update_section_error(409, "max_capacity cannot be lower than current_capacity.", $conn);
@@ -87,14 +110,14 @@ $duplicateCheck->close();
 
 $stmt = $conn->prepare(
     "UPDATE sections
-     SET section_name = ?, grade_level = ?, strand_id = ?, max_capacity = ?
+     SET section_name = ?, grade_level = ?, strand_id = ?, max_capacity = ?, semester = ?
      WHERE section_id = ?"
 );
 if (!$stmt) {
     $conn->rollback();
     update_section_error(500, "Could not prepare the section update.", $conn);
 }
-$stmt->bind_param("siiii", $sectionName, $gradeLevel, $strandId, $maxCapacity, $sectionId);
+$stmt->bind_param("siiisi", $sectionName, $gradeLevel, $strandId, $maxCapacity, $semester, $sectionId);
 if (!$stmt->execute()) {
     $stmt->close();
     $conn->rollback();

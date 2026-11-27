@@ -73,7 +73,11 @@ $stmt = $conn->prepare("
             e.enrollment_id,
             e.enrollment_period_id,
             ep.school_year,
-            ep.semester,
+            CASE
+                WHEN e.grade_level BETWEEN 11 AND 12
+                THEN COALESCE(e.semester, ep.semester)
+                ELSE NULL
+            END AS semester,
             ep.coverage AS enrollment_period_coverage,
             e.student_type,
             e.grade_level,

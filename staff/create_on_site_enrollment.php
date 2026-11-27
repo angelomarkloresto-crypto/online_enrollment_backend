@@ -297,15 +297,16 @@ try {
     }
 
     try {
-        $section = find_heterogeneous_section($conn, $gradeLevel, $strandId, true);
+        $section = find_heterogeneous_section($conn, $gradeLevel, $strandId, $semester, true);
     } catch (RuntimeException $exception) {
         throw new RuntimeException("Could not assign an available section.");
     }
     if ($section === null) {
         throw new DomainException("No available section exists for this grade level and strand.");
     }
-    if (!on_site_section_matches_strand($section, $gradeLevel, $strandId)) {
-        throw new DomainException("No available section exists for this grade level and strand.");
+    if (!on_site_section_matches_strand($section, $gradeLevel, $strandId)
+        || !section_matches_enrollment_semester($gradeLevel, $section["semester"] ?? null, $semester)) {
+        throw new DomainException("No available section exists for this grade level, strand, and semester.");
     }
     $sectionId = (int)$section["section_id"];
 

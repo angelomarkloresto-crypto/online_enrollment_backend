@@ -53,7 +53,11 @@ $sql = "
         e.enrollment_period_id,
         ep.school_year,
         ep.coverage,
-        ep.semester,
+        CASE
+            WHEN e.grade_level BETWEEN 11 AND 12
+            THEN COALESCE(e.semester, ep.semester)
+            ELSE NULL
+        END AS semester,
         s.student_id,
         s.lrn_ciphertext,
         s.lrn_nonce,

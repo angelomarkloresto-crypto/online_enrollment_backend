@@ -22,7 +22,8 @@ if (!$gradeLevel || $gradeLevel < 1) {
 }
 
 $stmt = $conn->prepare(
-    "SELECT section_id, section_name, grade_level, strand_id, current_capacity, max_capacity
+    "SELECT section_id, section_name, grade_level, strand_id, semester,
+            current_capacity, max_capacity
      FROM sections
      WHERE grade_level = ? AND status = 'active'
      ORDER BY section_name"

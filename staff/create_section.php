@@ -4,6 +4,7 @@ require_once "../config/db.php";
 require_once "../config/on_site_helpers.php";
 require_once "../config/section_timetable.php";
 require_once "../config/grade_timetable.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 on_site_require_staff($conn);
@@ -24,6 +25,11 @@ $data = on_site_request_data();
 $gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
 if (!$gradeLevel || $gradeLevel < 1) {
     section_creation_error(400, "A valid grade_level is required.", $conn);
+}
+try {
+    $semester = section_semester_for_grade($gradeLevel, $data["semester"] ?? null);
+} catch (InvalidArgumentException $exception) {
+    section_creation_error(400, $exception->getMessage(), $conn);
 }
 
 $sectionEntries = $data["sections"] ?? null;
@@ -120,6 +126,9 @@ foreach ($sectionEntries as $entry) {
             section_creation_error(400, "strand_id must be a positive integer when provided.", $conn);
         }
     }
+    if ($gradeLevel >= 11 && $strandId === null) {
+        section_creation_error(400, "A strand is required for Grade 11 or Grade 12 sections.", $conn);
+    }
 
     $maxCapacity = filter_var($capacityRaw, FILTER_VALIDATE_INT);
     if ($maxCapacity === false || $maxCapacity < 1) {
@@ -187,8 +196,9 @@ try {
          FOR UPDATE"
     );
     $insertSection = $conn->prepare(
-        "INSERT INTO sections (section_name, grade_level, strand_id, max_capacity, current_capacity)
-         VALUES (?, ?, ?, ?, 0)"
+        "INSERT INTO sections
+            (section_name, grade_level, strand_id, max_capacity, current_capacity, semester)
+         VALUES (?, ?, ?, ?, 0, ?)"
     );
     if (!$duplicateCheck || !$insertSection) {
         throw new RuntimeException("Could not prepare section creation.");
@@ -213,7 +223,7 @@ try {
         $strandId = $section["strand_id"];
         $maxCapacity = $section["max_capacity"];
         $stage = "section_insert";
-        $insertSection->bind_param("siii", $sectionName, $gradeLevel, $strandId, $maxCapacity);
+        $insertSection->bind_param("siiis", $sectionName, $gradeLevel, $strandId, $maxCapacity, $semester);
         if (!$insertSection->execute()) {
             throw new RuntimeException("Could not create the sections.");
         }
@@ -226,7 +236,8 @@ try {
         $createdSections[] = [
             "section_id" => $sectionId,
             "section_name" => $sectionName,
-            "grade_level" => $gradeLevel
+            "grade_level" => $gradeLevel,
+            "semester" => $semester
         ];
     }
 

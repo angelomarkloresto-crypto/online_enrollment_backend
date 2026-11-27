@@ -34,6 +34,7 @@ $stmt = $conn->prepare(
     "SELECT
         e.grade_level,
         e.strand_id,
+        e.semester,
         e.section_id,
         e.enrollment_mode,
         e.enrollment_status,
@@ -92,12 +93,34 @@ $gradeLevel = (int)$enrollment["grade_level"];
 $strandId = $enrollment["strand_id"] === null || $enrollment["strand_id"] === ""
     ? null
     : (int)$enrollment["strand_id"];
+try {
+    $semester = section_semester_for_grade($gradeLevel, $enrollment["semester"]);
+} catch (InvalidArgumentException $exception) {
+    $conn->rollback();
+    http_response_code(409);
+    echo json_encode([
+        "success" => false,
+        "message" => "The enrollment has no valid semester for its grade level and cannot be approved."
+    ]);
+    $conn->close();
+    exit();
+}
+if ($gradeLevel >= 11 && $strandId === null) {
+    $conn->rollback();
+    http_response_code(409);
+    echo json_encode([
+        "success" => false,
+        "message" => "The enrollment has no valid strand for its grade level and cannot be approved."
+    ]);
+    $conn->close();
+    exit();
+}
 $section = null;
 
 if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !== null) {
     $previousSectionId = (int)$enrollment["section_id"];
     $previousSectionStmt = $conn->prepare(
-        "SELECT section_id, section_name, grade_level, strand_id
+        "SELECT section_id, section_name, grade_level, strand_id, semester
          FROM sections
          WHERE section_id = ? AND status = 'active'
            AND current_capacity < max_capacity
@@ -123,9 +146,13 @@ if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !==
     if ($previousSectionResult->num_rows === 1) {
         $previousSection = $previousSectionResult->fetch_assoc();
         $strandMatches = $gradeLevel < 11
-            || $strandId === null
             || (int)$previousSection["strand_id"] === $strandId;
-        if ((int)$previousSection["grade_level"] === $gradeLevel && $strandMatches) {
+        $semesterMatches = section_matches_enrollment_semester(
+            $gradeLevel,
+            $previousSection["semester"] ?? null,
+            $semester
+        );
+        if ((int)$previousSection["grade_level"] === $gradeLevel && $strandMatches && $semesterMatches) {
             $section = $previousSection;
         }
     }
@@ -134,7 +161,7 @@ if ($enrollment["enrollment_mode"] === "online" && $enrollment["section_id"] !==
 
 if ($section === null) {
     try {
-        $section = find_heterogeneous_section($conn, $gradeLevel, $strandId, true);
+        $section = find_heterogeneous_section($conn, $gradeLevel, $strandId, $semester, true);
     } catch (RuntimeException $exception) {
         $conn->rollback();
         error_log("Section assignment failed: " . $exception->getMessage());

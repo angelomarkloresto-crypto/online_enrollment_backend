@@ -2,6 +2,7 @@
 
 require_once __DIR__ . "/../config/section_timetable.php";
 require_once __DIR__ . "/../config/grade_timetable.php";
+require_once __DIR__ . "/../config/section_semester.php";
 
 function assert_section_workflow(bool $condition, string $message): void
 {
@@ -53,10 +54,12 @@ assert_section_workflow(
         && strpos($endpoint, 'strand_id must be a positive integer when provided.') !== false
         && strpos(
             $endpoint,
-            'INSERT INTO sections (section_name, grade_level, strand_id, max_capacity, current_capacity)'
+            'INSERT INTO sections
+            (section_name, grade_level, strand_id, max_capacity, current_capacity, semester)'
         ) !== false
-        && strpos($endpoint, 'VALUES (?, ?, ?, ?, 0)') !== false,
-    "Section capacity, strand, and initial-capacity rules must remain intact."
+        && strpos($endpoint, 'VALUES (?, ?, ?, ?, 0, ?)') !== false
+        && strpos($endpoint, '$semester = section_semester_for_grade($gradeLevel, $data["semester"] ?? null);') !== false,
+    "Section creation must preserve capacity rules and persist the validated semester."
 );
 assert_section_workflow(
     strpos($endpoint, 'error_log(') !== false
@@ -66,6 +69,20 @@ assert_section_workflow(
         ) !== false,
     "Database failures must be logged safely and must not expose exception details to clients."
 );
+assert_section_workflow(
+    section_semester_for_grade(7, null) === null
+        && section_semester_for_grade(10, null) === null
+        && section_semester_for_grade(11, "1st sem") === "1st sem"
+        && section_semester_for_grade(12, "2nd sem") === "2nd sem",
+    "JHS sections must have no semester and SHS sections must retain either valid semester."
+);
+foreach ([null, "", "3rd sem"] as $invalidSemester) {
+    try {
+        section_semester_for_grade(11, $invalidSemester);
+        assert_section_workflow(false, "SHS section creation must reject missing or invalid semesters.");
+    } catch (InvalidArgumentException $exception) {
+    }
+}
 
 $config = normalize_grade_timetable_config([
     "grade_level" => 12,

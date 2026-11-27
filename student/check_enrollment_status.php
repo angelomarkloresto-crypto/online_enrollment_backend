@@ -6,6 +6,7 @@ include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/student_data_protection.php";
 require_once "../config/enrollment_periods.php";
+require_once "../config/section_semester.php";
 
 header("Content-Type: application/json");
 
@@ -59,6 +60,7 @@ if ($result->num_rows === 0) {
 
 $history = [];
 while ($row = $result->fetch_assoc()) {
+    $gradeLevel = $row["grade_level"] === null ? null : (int)$row["grade_level"];
     $history[] = [
         "enrollment_id" => (int)$row["enrollment_id"],
         "enrollment_period_id" => $row["enrollment_period_id"] === null
@@ -66,10 +68,17 @@ while ($row = $result->fetch_assoc()) {
             : (int)$row["enrollment_period_id"],
         "school_year" => $row["school_year"],
         "coverage" => $row["coverage"],
-        "period_semester" => $row["period_semester"],
-        "semester" => $row["semester"],
+        "period_semester" => $gradeLevel === null
+            ? null
+            : enrollment_semester_for_display($gradeLevel, $row["period_semester"]),
+        "semester" => $gradeLevel === null
+            ? null
+            : enrollment_semester_for_display(
+                $gradeLevel,
+                $row["semester"] ?? $row["period_semester"]
+            ),
         "enrollment_status" => $row["enrollment_status"],
-        "grade_level" => $row["grade_level"] === null ? null : (int)$row["grade_level"],
+        "grade_level" => $gradeLevel,
         "section_id" => $row["section_id"] === null ? null : (int)$row["section_id"],
         "section_name" => $row["section_name"],
         "rejection_reason" => $row["rejection_reason"],

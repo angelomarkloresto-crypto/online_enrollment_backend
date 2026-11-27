@@ -112,4 +112,16 @@ assert_ocr_upload_pipeline(
     "Unclassified exceptions must log only a sanitized exception type."
 );
 
+$scanSource = file_get_contents(__DIR__ . "/../ocr/scan_report_card.php");
+assert_ocr_upload_pipeline(
+    is_string($scanSource)
+        && strpos(
+            $scanSource,
+            'in_array($stage, ["registry_rebind", "registry_persist"], true)'
+        ) !== false
+        && strpos($scanSource, '$conn->query("SELECT current_user")') !== false
+        && strpos($scanSource, '"OCR registry failure database role at " . $stage') !== false,
+    "Both registry failure stages must log only the current database role and stage."
+);
+
 echo "OCR upload pipeline and safe phase diagnostics tests passed.\n";

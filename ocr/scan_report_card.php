@@ -67,7 +67,7 @@ try {
             );
         }
     }
-    if ($stage === "registry_persist") {
+    if (in_array($stage, ["registry_rebind", "registry_persist"], true)) {
         try {
             $roleStatement = $conn->query("SELECT current_user");
             $roleRow = $roleStatement ? $roleStatement->fetch(PDO::FETCH_NUM) : false;
@@ -81,11 +81,11 @@ try {
                     JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP
                 );
             error_log(
-                "OCR registry persistence database role: "
+                "OCR registry failure database role at " . $stage . ": "
                 . (is_string($safeRoleName) ? $safeRoleName : "unavailable")
             );
         } catch (Throwable $diagnosticException) {
-            error_log("OCR registry persistence database role: unavailable");
+            error_log("OCR registry failure database role at " . $stage . ": unavailable");
         }
     }
     error_log(

@@ -1,3 +1,9 @@
+FROM composer:2 AS php-dependencies
+
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --prefer-dist --no-interaction --no-progress --optimize-autoloader
+
 FROM php:8.2-apache
 
 RUN apt-get update \
@@ -22,6 +28,7 @@ RUN chmod 755 /usr/local/bin/start-apache
 
 WORKDIR /var/www/html
 COPY . /var/www/html
+COPY --from=php-dependencies /app/vendor /var/www/html/vendor
 
 RUN cd /var/www/html/ocr \
     && npm ci --omit=dev \

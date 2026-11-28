@@ -53,5 +53,6 @@ recycle/
 # Runtime uploads
 uploads/
 
-# Legacy PHPMailer library (unused by active backend)
+# Local PHPMailer download; the active dependency is managed by Composer.
 PHPMailer-master/
+/vendor/

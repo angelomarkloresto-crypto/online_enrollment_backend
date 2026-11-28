@@ -12,6 +12,7 @@
 /.venv-api/
 /credentials/
 **/credentials/
+/vendor/
 /config/private-config/
 **/private-config/
 /uploads/

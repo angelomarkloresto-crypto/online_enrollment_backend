@@ -1,0 +1,10 @@
+{
+  "name": "enrollment-system/backend",
+  "description": "Backend dependencies for the online enrollment system",
+  "license": "proprietary",
+  "type": "project",
+  "require": {
+    "php": "^8.2",
+    "phpmailer/phpmailer": "^6.10"
+  }
+}

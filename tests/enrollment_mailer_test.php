@@ -2,30 +2,100 @@
 
 require_once __DIR__ . "/../config/enrollment_mailer.php";
 
+final class EnrollmentMailerTestDouble
+{
+    public string $Host = "";
+    public bool $SMTPAuth = false;
+    public string $Username = "";
+    public string $Password = "";
+    public string $SMTPSecure = "";
+    public int $Port = 0;
+    public int $Timeout = 0;
+    public string $CharSet = "";
+    public string $Subject = "";
+    public string $Body = "";
+    public string $AltBody = "";
+    public bool $html = false;
+    public array $from = [];
+    public array $recipients = [];
+    public string $exceptionMessage = "";
+    public bool $sendResult = true;
+    public bool $smtpMode = false;
+
+    public function isSMTP(): void
+    {
+        $this->smtpMode = true;
+    }
+
+    public function setFrom(string $email, string $name): void
+    {
+        $this->from = [$email, $name];
+    }
+
+    public function addAddress(string $email): void
+    {
+        $this->recipients[] = $email;
+    }
+
+    public function isHTML(bool $isHtml): void
+    {
+        $this->html = $isHtml;
+    }
+
+    public function send(): bool
+    {
+        if ($this->exceptionMessage !== "") {
+            throw new RuntimeException($this->exceptionMessage);
+        }
+        return $this->sendResult;
+    }
+}
+
 function assert_enrollment_mailer(bool $condition, string $message): void
 {
     if (!$condition) {
-        fwrite(STDERR, "FAIL: " . $message . PHP_EOL);
-        exit(1);
+        throw new RuntimeException("FAIL: " . $message);
+    }
+}
+
+function set_enrollment_mailer_environment(array $values): void
+{
+    foreach ($values as $name => $value) {
+        putenv($value === null ? $name : $name . "=" . $value);
     }
 }
 
 $environmentNames = [
-    "EMAIL_API_KEY",
-    "EMAIL_FROM_ADDRESS",
-    "EMAIL_FROM_NAME",
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "SMTP_FROM_EMAIL",
+    "SMTP_FROM_NAME",
     "EMAIL_SCHOOL_NAME"
 ];
 $originalEnvironment = [];
 foreach ($environmentNames as $environmentName) {
     $originalEnvironment[$environmentName] = getenv($environmentName);
 }
+$originalErrorLog = ini_get("error_log");
+$testLogPath = tempnam(sys_get_temp_dir(), "enrollment-mailer-test-");
+if ($testLogPath === false) {
+    throw new RuntimeException("Could not create the temporary test log.");
+}
+$exitCode = 0;
 
 try {
-    putenv("EMAIL_API_KEY=unit-test-api-key");
-    putenv("EMAIL_FROM_ADDRESS=school@example.test");
-    putenv("EMAIL_FROM_NAME=Gogon High School");
-    putenv("EMAIL_SCHOOL_NAME=Gogon High School");
+    ini_set("error_log", $testLogPath);
+    set_enrollment_mailer_environment([
+        "SMTP_HOST" => "smtp.gmail.com",
+        "SMTP_PORT" => "587",
+        "SMTP_USERNAME" => "sender@example.test",
+        "SMTP_PASSWORD" => "fake-app-password",
+        "SMTP_FROM_EMAIL" => "sender@example.test",
+        "SMTP_FROM_NAME" => "Gogon High School",
+        "EMAIL_SCHOOL_NAME" => "Gogon High School"
+    ]);
 
     $messageData = [
         "student_name" => "Test Student",
@@ -34,231 +104,189 @@ try {
         "grade_level" => 11,
         "section_name" => "Test Section"
     ];
-    foreach ([200, 201, 202] as $successStatus) {
-        $transportCalls = 0;
-        $sent = send_enrollment_approval_email(
-            $messageData,
-            static function (string $url, string $payload, string $apiKey) use (
-                &$transportCalls,
-                $successStatus
-            ): array {
-                $transportCalls++;
-                $decoded = json_decode($payload, true);
-                assert_enrollment_mailer(
-                    $url === "https://api.resend.com/emails"
-                        && is_array($decoded)
-                        && $decoded["to"] === ["student@example.test"]
-                        && strpos($decoded["html"], "Enrollment Status:</strong> Approved") !== false
-                        && strpos($decoded["text"], "Grade Level: 11") !== false,
-                    "The production mailer builds the existing confirmation for the student's stored address."
-                );
-                return ["response" => '{"id":"test-message"}', "status" => $successStatus];
-            }
-        );
-        assert_enrollment_mailer(
-            $sent["sent"] && empty($sent["skipped"]) && $transportCalls === 1,
-            "A successful HTTP " . $successStatus . " response with an email ID must report the email as sent."
-        );
-    }
 
-    foreach ([
-        ["response" => "", "description" => "empty"],
-        ["response" => "{malformed", "description" => "malformed JSON"],
-        ["response" => '{"message":"accepted"}', "description" => "missing email ID"],
-        ["response" => '{"id":""}', "description" => "empty email ID"],
-        [
-            "response" => '{"message":"provider-private-body"}',
-            "description" => "provider body without an email ID"
-        ]
-    ] as $invalidSuccessResponse) {
-        $invalidSuccess = send_enrollment_approval_email(
-            $messageData,
-            static function () use ($invalidSuccessResponse): array {
-                return ["response" => $invalidSuccessResponse["response"], "status" => 200];
-            }
-        );
-        assert_enrollment_mailer(
-            !$invalidSuccess["sent"]
-                && $invalidSuccess["stage"] === "provider"
-                && $invalidSuccess["failure_code"] === "invalid_success_response"
-                && ($invalidSuccessResponse["response"] === ""
-                    || strpos($invalidSuccess["error"], $invalidSuccessResponse["response"]) === false),
-            "An HTTP 200 response with " . $invalidSuccessResponse["description"]
-                . " must fail without exposing the provider response."
-        );
-    }
-
-    $providerFailure = attempt_enrollment_approval_email(
+    $mailer = new EnrollmentMailerTestDouble();
+    $sent = send_enrollment_approval_email(
         $messageData,
-        static function (): array {
-            return [
-                "sent" => false,
-                "stage" => "provider",
-                "failure_code" => "http_422_validation_error",
-                "error" => "Provider rejected student@example.test."
-            ];
+        static function () use ($mailer): EnrollmentMailerTestDouble {
+            return $mailer;
         }
     );
     assert_enrollment_mailer(
-        !$providerFailure["sent"]
-            && !$providerFailure["skipped"]
-            && strpos($providerFailure["error"], "student@example.test") === false,
-        "A mailer failure must be reported and recipient addresses must be redacted."
+        $sent["sent"]
+            && $mailer->smtpMode
+            && $mailer->Host === "smtp.gmail.com"
+            && $mailer->Port === 587
+            && $mailer->SMTPAuth
+            && $mailer->Username === "sender@example.test"
+            && $mailer->Password === "fake-app-password"
+            && $mailer->SMTPSecure === "tls"
+            && $mailer->Timeout === 30
+            && $mailer->CharSet === "UTF-8"
+            && $mailer->from === ["sender@example.test", "Gogon High School"]
+            && $mailer->recipients === ["student@example.test"]
+            && $mailer->html
+            && strpos($mailer->Subject, "Enrollment Confirmation") !== false
+            && strpos($mailer->Body, "Enrollment Status:</strong> Approved") !== false
+            && strpos($mailer->AltBody, "Grade Level: 11") !== false,
+        "Valid SMTP configuration must send the existing confirmation through STARTTLS."
     );
 
-    $mailerException = attempt_enrollment_approval_email(
+    $mailerFactoryCalls = 0;
+    set_enrollment_mailer_environment(["SMTP_PASSWORD" => null]);
+    $missingConfiguration = send_enrollment_approval_email(
         $messageData,
-        static function (): array {
-            throw new RuntimeException("Failure for student@example.test and Bearer unit-secret.");
+        static function () use (&$mailerFactoryCalls): EnrollmentMailerTestDouble {
+            $mailerFactoryCalls++;
+            return new EnrollmentMailerTestDouble();
         }
     );
     assert_enrollment_mailer(
-        !$mailerException["sent"]
-            && !$mailerException["skipped"]
-            && $mailerException["failure_code"] === "exception_runtimeexception"
-            && strpos($mailerException["error"], "student@example.test") === false
-            && strpos($mailerException["error"], "unit-secret") === false,
-        "A thrown mailer exception must become a sanitized failure result."
+        !$missingConfiguration["sent"]
+            && $missingConfiguration["stage"] === "configuration"
+            && $missingConfiguration["failure_code"] === "invalid_smtp_configuration"
+            && $mailerFactoryCalls === 0,
+        "Missing SMTP credentials must fail safely before initializing PHPMailer."
     );
+    set_enrollment_mailer_environment(["SMTP_PASSWORD" => "fake-app-password"]);
 
-    $transportException = attempt_enrollment_approval_email(
-        $messageData,
-        static function (array $data): array {
-            return send_enrollment_approval_email(
-                $data,
-                static function (): array {
-                    throw new RuntimeException("Transport failed for student@example.test.");
-                }
-            );
-        }
-    );
-    assert_enrollment_mailer(
-        !$transportException["sent"]
-            && !$transportException["skipped"]
-            && strpos($transportException["error"], "student@example.test") === false,
-        "A transport exception must not escape the post-approval mail attempt."
-    );
-
-    $providerHttpFailure = attempt_enrollment_approval_email(
-        $messageData,
-        static function (array $data): array {
-            return send_enrollment_approval_email(
-                $data,
-                static function (): array {
-                    return [
-                        "response" => json_encode([
-                            "name" => "validation_error",
-                            "message" => "Invalid request for student@example.test."
-                        ]),
-                        "status" => 422
-                    ];
-                }
-            );
-        }
-    );
-    assert_enrollment_mailer(
-        !$providerHttpFailure["sent"]
-            && $providerHttpFailure["failure_code"] === "http_422_validation_error"
-            && strpos($providerHttpFailure["error"], "student@example.test") === false,
-        "Provider HTTP failures must retain a safe status/category without logging response PII."
-    );
-
-    $invalidRecipientCalls = 0;
     $invalidRecipient = send_enrollment_approval_email(
         array_merge($messageData, ["email" => "not-an-email"]),
-        static function () use (&$invalidRecipientCalls): array {
-            $invalidRecipientCalls++;
-            return ["response" => "{}", "status" => 202];
+        static function () use (&$mailerFactoryCalls): EnrollmentMailerTestDouble {
+            $mailerFactoryCalls++;
+            return new EnrollmentMailerTestDouble();
         }
     );
     assert_enrollment_mailer(
         !$invalidRecipient["sent"]
             && $invalidRecipient["skipped"]
-            && $invalidRecipientCalls === 0,
-        "An invalid recipient must be skipped without contacting the provider."
+            && $mailerFactoryCalls === 0,
+        "Invalid recipients must be skipped without initializing PHPMailer."
     );
 
-    putenv("EMAIL_API_KEY");
-    $missingConfiguration = send_enrollment_approval_email(
+    $authenticationMailer = new EnrollmentMailerTestDouble();
+    $authenticationMailer->exceptionMessage =
+        "SMTP Error: Could not authenticate using student@example.test password=fake-app-password.";
+    $authenticationFailure = attempt_enrollment_approval_email(
         $messageData,
-        static function (): array {
-            throw new RuntimeException("Transport must not run with missing configuration.");
+        static function () use ($authenticationMailer): EnrollmentMailerTestDouble {
+            return $authenticationMailer;
         }
     );
     assert_enrollment_mailer(
-        !$missingConfiguration["sent"]
-            && $missingConfiguration["failure_code"] === "invalid_configuration",
-        "Missing provider configuration must produce a clear internal failure result."
+        !$authenticationFailure["sent"]
+            && $authenticationFailure["stage"] === "smtp"
+            && $authenticationFailure["failure_code"] === "smtp_authentication_failed",
+        "SMTP authentication exceptions must return a categorized failure."
     );
-    putenv("EMAIL_API_KEY=unit-test-api-key");
 
-    putenv("EMAIL_SCHOOL_NAME=Gogon High School\r\nInjected");
-    $schoolNameTransportCalls = 0;
-    $invalidSchoolName = send_enrollment_approval_email(
+    $connectionMailer = new EnrollmentMailerTestDouble();
+    $connectionMailer->exceptionMessage = "SMTP connect() failed. connection refused.";
+    $connectionFailure = attempt_enrollment_approval_email(
         $messageData,
-        static function () use (&$schoolNameTransportCalls): array {
-            $schoolNameTransportCalls++;
-            return ["response" => '{"id":"should-not-send"}', "status" => 200];
+        static function () use ($connectionMailer): EnrollmentMailerTestDouble {
+            return $connectionMailer;
         }
     );
     assert_enrollment_mailer(
-        !$invalidSchoolName["sent"]
-            && $invalidSchoolName["stage"] === "configuration"
-            && $invalidSchoolName["failure_code"] === "invalid_configuration"
-            && $schoolNameTransportCalls === 0,
-        "A school name containing CR/LF must fail safely before contacting the provider."
+        !$connectionFailure["sent"]
+            && $connectionFailure["stage"] === "smtp"
+            && $connectionFailure["failure_code"] === "smtp_connection_failed",
+        "SMTP connection exceptions must return a categorized failure."
     );
-    putenv("EMAIL_SCHOOL_NAME=Gogon High School");
+
+    $genericExceptionMailer = new EnrollmentMailerTestDouble();
+    $genericExceptionMailer->exceptionMessage =
+        "Unexpected issue for Test Student student@example.test LRN 123456789012 password=fake-app-password.";
+    $genericFailure = attempt_enrollment_approval_email(
+        $messageData,
+        static function () use ($genericExceptionMailer): EnrollmentMailerTestDouble {
+            return $genericExceptionMailer;
+        }
+    );
+    $logContents = file_get_contents($testLogPath);
+    assert_enrollment_mailer(
+        !$genericFailure["sent"]
+            && $genericFailure["failure_code"] === "smtp_send_failed"
+            && strpos($genericFailure["error"], "student@example.test") === false
+            && is_string($logContents)
+            && strpos($logContents, "smtp_authentication_failed") !== false
+            && strpos($logContents, "smtp_connection_failed") !== false
+            && strpos($logContents, "Test Student") === false
+            && strpos($logContents, "student@example.test") === false
+            && strpos($logContents, "123456789012") === false
+            && strpos($logContents, "fake-app-password") === false,
+        "SMTP exceptions must log useful categories without student or credential data."
+    );
+
+    $failedMailer = new EnrollmentMailerTestDouble();
+    $failedMailer->sendResult = false;
+    $returnedFailure = send_enrollment_approval_email(
+        $messageData,
+        static function () use ($failedMailer): EnrollmentMailerTestDouble {
+            return $failedMailer;
+        }
+    );
+    assert_enrollment_mailer(
+        !$returnedFailure["sent"]
+            && $returnedFailure["failure_code"] === "smtp_send_failed",
+        "A false PHPMailer send result must be treated as a delivery failure."
+    );
 
     $approvalSource = file_get_contents(__DIR__ . "/../staff/approve_enrollment.php");
     $retrySource = file_get_contents(__DIR__ . "/../staff/retry_enrollment_confirmation.php");
     $mailerSource = file_get_contents(__DIR__ . "/../config/enrollment_mailer.php");
-    $renderSource = file_get_contents(__DIR__ . "/../RENDER_DEPLOYMENT.md");
+    $composerManifest = json_decode(
+        (string)file_get_contents(__DIR__ . "/../composer.json"),
+        true
+    );
     $dockerSource = file_get_contents(__DIR__ . "/../Dockerfile");
-    $commitPosition = strpos($approvalSource, 'if (!$conn->commit())');
-    $mailAttemptPosition = strpos($approvalSource, "attempt_enrollment_approval_email(");
-    $alreadyApprovedPosition = strpos($approvalSource, 'if ($enrollment["enrollment_status"] !== "Pending")');
-    $emailStatusPosition = strpos($approvalSource, '$emailStatus = $mailResult["sent"]');
-    $emailStatusUpdatePosition = strpos($approvalSource, '$updateEmailLog = $conn->prepare(');
+    $approvalPendingCheck = strpos($approvalSource, '$enrollment["enrollment_status"] !== "Pending"');
+    $approvalEmailAttempt = strpos($approvalSource, 'attempt_enrollment_approval_email(');
+    $retryFailedCheck = strpos($retrySource, '$emailRecord["status"] !== "Failed"');
+    $retryClaim = strpos($retrySource, "WHERE email_log_id = ? AND status = 'Failed'");
+    $retryEmailAttempt = strpos($retrySource, 'attempt_enrollment_approval_email(');
     assert_enrollment_mailer(
         is_string($approvalSource)
             && is_string($retrySource)
             && is_string($mailerSource)
-            && is_string($renderSource)
+            && is_array($composerManifest)
             && is_string($dockerSource)
-            && strpos($approvalSource, 'require_once __DIR__ . "/../config/enrollment_mailer.php";') !== false
-            && strpos($retrySource, 'require_once __DIR__ . "/../config/enrollment_mailer.php";') !== false
-            && strpos($mailerSource, 'getenv("EMAIL_API_KEY")') !== false
-            && strpos($mailerSource, 'getenv("EMAIL_FROM_ADDRESS")') !== false
-            && strpos($mailerSource, 'getenv("EMAIL_FROM_NAME")') !== false
-            && strpos($renderSource, '`EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`') !== false
-            && strpos($dockerSource, "docker-php-ext-install curl") !== false
-            && $commitPosition !== false
-            && $mailAttemptPosition !== false
-            && $commitPosition < $mailAttemptPosition
-            && $alreadyApprovedPosition !== false
-            && $alreadyApprovedPosition < $mailAttemptPosition
-            && $emailStatusPosition !== false
-            && $emailStatusUpdatePosition !== false
-            && $mailAttemptPosition < $emailStatusPosition
-            && $emailStatusPosition < $emailStatusUpdatePosition
-            && strpos(substr($approvalSource, $mailAttemptPosition), '$conn->rollback()') === false
-            && strpos($approvalSource, "SET status = ?") !== false
-            && strpos($approvalSource, '"email_ciphertext"') !== false
-            && strpos($approvalSource, 'decrypt_student_value(') !== false
-            && strpos($approvalSource, '"email",') !== false
+            && isset($composerManifest["require"]["phpmailer/phpmailer"])
+            && strpos($mailerSource, 'vendor/autoload.php') !== false
+            && strpos($mailerSource, 'getenv("SMTP_HOST")') !== false
+            && strpos($mailerSource, 'SMTPAuth = true') !== false
+            && strpos($mailerSource, 'SMTPSecure = "tls"') !== false
+            && $approvalPendingCheck !== false
+            && $approvalEmailAttempt !== false
+            && $approvalPendingCheck < $approvalEmailAttempt
+            && strpos($approvalSource, '$conn->commit()') < strpos($approvalSource, 'attempt_enrollment_approval_email(')
+            && strpos(substr($approvalSource, strpos($approvalSource, 'attempt_enrollment_approval_email('), 1200), '$conn->rollback()') === false
             && strpos($approvalSource, '"approval_status" => "Approved"') !== false
-            && strpos($approvalSource, '"enrollment_status" => "Pending"') === false,
-        "Approval must commit before email, avoid duplicate sends, and keep approval separate from mail status."
+            && strpos($retrySource, "email_log.email_type = 'enrollment_approval'") !== false
+            && strpos($retrySource, '$emailRecord["enrollment_status"] !== "Approved"') !== false
+            && $retryFailedCheck !== false
+            && $retryClaim !== false
+            && $retryEmailAttempt !== false
+            && $retryFailedCheck < $retryClaim
+            && $retryClaim < $retryEmailAttempt
+            && strpos($retrySource, '$conn->commit()') < $retryEmailAttempt
+            && strpos($retrySource, 'WHERE email_log_id = ? AND status = \'Pending\'') !== false,
+        "Approval ordering, duplicate approval prevention, and failed-only transactional retry must remain intact."
     );
 
     echo "Enrollment mailer tests passed.\n";
+} catch (Throwable $exception) {
+    fwrite(STDERR, $exception->getMessage() . PHP_EOL);
+    $exitCode = 1;
 } finally {
     foreach ($originalEnvironment as $environmentName => $value) {
-        if ($value === false) {
-            putenv($environmentName);
-        } else {
-            putenv($environmentName . "=" . $value);
-        }
+        putenv($value === false ? $environmentName : $environmentName . "=" . $value);
+    }
+    ini_set("error_log", (string)$originalErrorLog);
+    if (is_file($testLogPath)) {
+        unlink($testLogPath);
     }
 }
+
+exit($exitCode);

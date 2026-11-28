@@ -42,18 +42,39 @@ function enrollment_email_log_failure(array $result): void
     );
 }
 
-function attempt_enrollment_approval_email(array $data, ?callable $mailer = null): array
+function enrollment_email_exception_failure(Throwable $exception): array
+{
+    $message = strtolower($exception->getMessage());
+    if (preg_match('/authenticat|authentication|535|5\.7\.8/', $message) === 1) {
+        return enrollment_email_failure_result(
+            "smtp",
+            "smtp_authentication_failed",
+            "Gmail SMTP authentication failed."
+        );
+    }
+    if (preg_match(
+        '/could not connect|connect\(\) failed|connection timed out|connection refused|network is unreachable/',
+        $message
+    ) === 1) {
+        return enrollment_email_failure_result(
+            "smtp",
+            "smtp_connection_failed",
+            "Could not connect to Gmail SMTP."
+        );
+    }
+    return enrollment_email_failure_result(
+        "smtp",
+        "smtp_send_failed",
+        "Gmail SMTP could not send the confirmation email."
+    );
+}
+
+function attempt_enrollment_approval_email(array $data, ?callable $mailerFactory = null): array
 {
     try {
-        $result = $mailer === null
-            ? send_enrollment_approval_email($data)
-            : $mailer($data);
+        $result = send_enrollment_approval_email($data, $mailerFactory);
     } catch (Throwable $exception) {
-        $result = enrollment_email_failure_result(
-            "mailer",
-            "exception_" . strtolower((new ReflectionClass($exception))->getShortName()),
-            "Mailer threw " . get_class($exception) . "."
-        );
+        $result = enrollment_email_exception_failure($exception);
     }
 
     if (!is_array($result)) {
@@ -80,36 +101,70 @@ function attempt_enrollment_approval_email(array $data, ?callable $mailer = null
     return $failure;
 }
 
-function send_enrollment_approval_email(array $data, ?callable $httpTransport = null): array
+function send_enrollment_approval_email(array $data, ?callable $mailerFactory = null): array
 {
     $recipientEmail = trim((string)($data["email"] ?? ""));
     if (!filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
         return ["sent" => false, "skipped" => true, "error" => null];
     }
 
-    $apiKey = trim((string)getenv("EMAIL_API_KEY"));
-    $fromAddress = trim((string)getenv("EMAIL_FROM_ADDRESS"));
-    $fromName = trim((string)getenv("EMAIL_FROM_NAME"));
+    $smtpHost = trim((string)getenv("SMTP_HOST"));
+    $smtpPort = filter_var(trim((string)getenv("SMTP_PORT")), FILTER_VALIDATE_INT);
+    $smtpUsername = trim((string)getenv("SMTP_USERNAME"));
+    $smtpPassword = preg_replace('/\s+/', "", (string)getenv("SMTP_PASSWORD")) ?? "";
+    $fromEmail = trim((string)getenv("SMTP_FROM_EMAIL"));
+    $fromNameRaw = (string)getenv("SMTP_FROM_NAME");
+    $fromName = trim($fromNameRaw);
     $schoolNameRaw = (string)getenv("EMAIL_SCHOOL_NAME");
     $schoolName = trim($schoolNameRaw);
-    if ($apiKey === "" || !filter_var($fromAddress, FILTER_VALIDATE_EMAIL)
-        || $fromName === "" || preg_match('/[\r\n]/', $fromName)
-        || preg_match('/[\r\n]/', $schoolNameRaw)) {
-        return enrollment_email_failure_result(
-            "configuration",
-            "invalid_configuration",
-            "Email provider configuration is missing or invalid."
-        );
-    }
+
     if ($schoolName === "") {
         $schoolName = "Gogon High School";
     }
-
-    if ($httpTransport === null && !function_exists("curl_init")) {
+    if ($fromName === "") {
+        $fromName = $schoolName;
+    }
+    if ($smtpHost !== "smtp.gmail.com" || $smtpPort !== 587
+        || !filter_var($smtpUsername, FILTER_VALIDATE_EMAIL)
+        || $smtpPassword === ""
+        || !filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
+        || $fromName === ""
+        || preg_match('/[\r\n]/', $fromNameRaw)
+        || preg_match('/[\r\n]/', $schoolNameRaw)) {
         return enrollment_email_failure_result(
-            "transport",
-            "curl_unavailable",
-            "HTTPS email delivery is unavailable."
+            "configuration",
+            "invalid_smtp_configuration",
+            "Gmail SMTP configuration is missing or invalid."
+        );
+    }
+
+    if ($mailerFactory === null) {
+        $autoloadPath = __DIR__ . "/../vendor/autoload.php";
+        if (!is_file($autoloadPath)) {
+            return enrollment_email_failure_result(
+                "dependency",
+                "phpmailer_unavailable",
+                "The PHPMailer dependency is unavailable."
+            );
+        }
+        require_once $autoloadPath;
+        if (!class_exists(\PHPMailer\PHPMailer\PHPMailer::class)) {
+            return enrollment_email_failure_result(
+                "dependency",
+                "phpmailer_unavailable",
+                "The PHPMailer dependency is unavailable."
+            );
+        }
+        $mailer = new \PHPMailer\PHPMailer\PHPMailer(true);
+    } else {
+        $mailer = $mailerFactory();
+    }
+
+    if (!is_object($mailer)) {
+        return enrollment_email_failure_result(
+            "mailer",
+            "invalid_mailer",
+            "The SMTP mailer could not be initialized."
         );
     }
 
@@ -152,102 +207,28 @@ function send_enrollment_approval_email(array $data, ?callable $httpTransport = 
         . "Thank you for choosing " . $schoolName . ".\n\n"
         . "Sincerely,\n" . $schoolName . " Administration";
 
-    try {
-        $payload = json_encode([
-            "from" => $fromName . " <" . $fromAddress . ">",
-            "to" => [$recipientEmail],
-            "subject" => "Enrollment Confirmation - " . $schoolName,
-            "html" => $html,
-            "text" => $text
-        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-    } catch (JsonException $exception) {
+    $mailer->isSMTP();
+    $mailer->Host = $smtpHost;
+    $mailer->SMTPAuth = true;
+    $mailer->Username = $smtpUsername;
+    $mailer->Password = $smtpPassword;
+    $mailer->SMTPSecure = "tls";
+    $mailer->Port = $smtpPort;
+    $mailer->Timeout = 30;
+    $mailer->CharSet = "UTF-8";
+    $mailer->setFrom($fromEmail, $fromName);
+    $mailer->addAddress($recipientEmail);
+    $mailer->isHTML(true);
+    $mailer->Subject = "Enrollment Confirmation - " . $schoolName;
+    $mailer->Body = $html;
+    $mailer->AltBody = $text;
+
+    if (!$mailer->send()) {
         return enrollment_email_failure_result(
-            "payload",
-            "json_encoding_failed",
-            "The confirmation email could not be prepared."
+            "smtp",
+            "smtp_send_failed",
+            "Gmail SMTP could not send the confirmation email."
         );
     }
-
-    if ($httpTransport !== null) {
-        $delivery = $httpTransport("https://api.resend.com/emails", $payload, $apiKey);
-        if (!is_array($delivery)) {
-            return enrollment_email_failure_result(
-                "transport",
-                "invalid_transport_result",
-                "The email provider transport returned an invalid result."
-            );
-        }
-        $response = $delivery["response"] ?? null;
-        $status = (int)($delivery["status"] ?? 0);
-        $curlErrorNumber = (int)($delivery["curl_error_number"] ?? 0);
-        $curlError = (string)($delivery["curl_error"] ?? "");
-    } else {
-        $curl = curl_init("https://api.resend.com/emails");
-        if ($curl === false) {
-            return enrollment_email_failure_result(
-                "transport",
-                "curl_init_failed",
-                "HTTPS email delivery could not be initialized."
-            );
-        }
-        curl_setopt_array($curl, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_HTTPHEADER => [
-                "Authorization: Bearer " . $apiKey,
-                "Content-Type: application/json",
-                "Accept: application/json"
-            ],
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 30,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS
-        ]);
-        $response = curl_exec($curl);
-        $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        $curlErrorNumber = curl_errno($curl);
-        $curlError = curl_error($curl);
-        curl_close($curl);
-    }
-
-    if (!is_string($response) || $curlErrorNumber !== 0) {
-        $safeTransportError = enrollment_email_sanitize_diagnostic($curlError);
-        return enrollment_email_failure_result(
-            "transport",
-            $curlErrorNumber > 0 ? "curl_error_" . $curlErrorNumber : "empty_provider_response",
-            "The HTTPS email provider could not be reached."
-                . ($safeTransportError === "" ? "" : " " . $safeTransportError)
-        );
-    }
-    if ($status < 200 || $status >= 300) {
-        $providerError = json_decode($response, true);
-        $providerCategory = is_array($providerError)
-            ? (string)($providerError["name"] ?? $providerError["type"] ?? "")
-            : "";
-        if (preg_match('/\A[a-z0-9_.-]{1,60}\z/i', $providerCategory) !== 1) {
-            $providerCategory = "unspecified";
-        }
-        return enrollment_email_failure_result(
-            "provider",
-            "http_" . $status . "_" . $providerCategory,
-            "The email provider rejected the confirmation email (HTTP " . $status
-                . ", category " . $providerCategory . ")."
-        );
-    }
-
-    $providerResponse = json_decode($response, true);
-    if (json_last_error() !== JSON_ERROR_NONE
-        || !is_array($providerResponse)
-        || !isset($providerResponse["id"])
-        || !is_string($providerResponse["id"])
-        || trim($providerResponse["id"]) === "") {
-        return enrollment_email_failure_result(
-            "provider",
-            "invalid_success_response",
-            "The email provider returned an invalid success response."
-        );
-    }
-
-    return ["sent" => true, "error" => null];
+    return ["sent" => true, "skipped" => false, "error" => null];
 }

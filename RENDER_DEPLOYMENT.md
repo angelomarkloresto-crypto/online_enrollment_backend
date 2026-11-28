@@ -57,7 +57,8 @@ Set these Render environment variable **names**:
 - `PADDLEOCR_ACCESS_TOKEN` only if the retained temporary PaddleOCR
   connectivity diagnostic still needs to be used; it is not used for OCR
 - `PYTHON_AI_API_URL`, `PYTHON_AI_API_TOKEN`
-- `EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`, `EMAIL_SCHOOL_NAME`
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
+  `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `EMAIL_SCHOOL_NAME`
 
 Set `CORS_ALLOWED_ORIGINS` to a comma-separated list of exact frontend origins,
 without paths or trailing slashes. Do not use `*`. Render supplies `PORT`.
@@ -66,6 +67,13 @@ replace them. Never put the service role key, API tokens, database credentials,
 or encryption keys in the frontend. Set `GEMINI_API_KEY` only as a private
 Render environment variable; the OCR backend sends it to Google's Gemini
 Developer API in an HTTP header, never to the frontend or in a URL.
+
+For enrollment confirmation emails, set the SMTP variables as private Render
+environment variables. Use a Google App Password for `SMTP_PASSWORD` (not the
+Gmail account password); the mailer connects to `smtp.gmail.com` using STARTTLS
+on port 587. `SMTP_FROM_EMAIL` must be an address authorized by the Gmail
+account in `SMTP_USERNAME`. Do not put these credentials in the repository or
+expose them in logs.
 
 The `healthz.php` endpoint checks the PHP/database path and the presence and
 shape of existing data-protection keys. It does not expose connection details.
@@ -172,10 +180,12 @@ client-supplied staff/admin IDs are not trusted.
 
 ## Email provider
 
-Approval email uses the Resend HTTPS API. Configure a Resend API key, verify
-the sender domain with Resend, and set the sender address/name variables above.
-Email delivery has not been tested until valid provider credentials are
-configured. The existing email content and approval flow are retained.
+Approval email uses PHPMailer with authenticated Gmail SMTP over STARTTLS.
+Set the SMTP variables listed above as private Render environment variables.
+Use a Google App Password for `SMTP_PASSWORD`; the Gmail account password is
+not accepted. The SMTP username and authorized sender address must match the
+Gmail account configuration. Email delivery requires a controlled test after
+the Render secrets are configured.
 
 ## Frontend on Vercel
 

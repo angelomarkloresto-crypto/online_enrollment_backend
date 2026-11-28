@@ -3,7 +3,7 @@ include "../config/cors.php";
 require_once "../config/db.php";
 require_once "../config/student_data_protection.php";
 require_once "../config/staff_auth.php";
-require_once "../config/enrollment_mailer.php";
+require_once __DIR__ . "/../config/enrollment_mailer.php";
 staff_start_session();
 ensure_student_data_protection_ready();
 
@@ -159,7 +159,7 @@ $studentName = trim(implode(" ", array_filter([
 ], static function ($part) {
     return trim((string)$part) !== "";
 })));
-$mailResult = send_enrollment_approval_email([
+$mailResult = attempt_enrollment_approval_email([
     "student_name" => $studentName,
     "lrn" => $emailRecord["lrn"],
     "email" => $emailRecord["recipient_email"],

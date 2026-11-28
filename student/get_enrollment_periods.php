@@ -14,6 +14,17 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
     exit;
 }
 
+$requestedStudentType = $_GET["student_type"] ?? null;
+$studentType = is_string($requestedStudentType)
+    ? enrollment_period_normalize_student_type($requestedStudentType)
+    : null;
+if ($studentType === null) {
+    http_response_code(400);
+    echo json_encode(["success" => false, "message" => "Invalid student type."]);
+    $conn->close();
+    exit;
+}
+
 try {
     $history = load_student_enrollment_history($conn, $studentId);
 } catch (Throwable $exception) {
@@ -68,22 +79,16 @@ while ($period = $result->fetch_assoc()) {
     $attempt = $attemptStmt->get_result()->fetch_assoc() ?: null;
     $attemptStmt->close();
 
-    $eligibleResult = ["eligible" => false, "reason" => "This enrollment period is not open for submissions."];
-    if (enrollment_period_date_is_open($period)) {
-        $grades = $period["coverage"] === "shs_second_semester" ? [11, 12] : range(7, 12);
-        foreach ($grades as $grade) {
-            $semester = enrollment_period_submission_semester($period, $grade);
-            $candidate = enrollment_period_eligibility($period, $history, $grade, $semester);
-            if ($candidate["eligible"]) {
-                $eligibleResult = $candidate;
-                break;
-            }
-            $eligibleResult = $candidate;
-        }
-    }
+    $eligibleResult = enrollment_period_eligible_options(
+        $period,
+        $history,
+        $studentType,
+        true
+    );
     if ($attempt !== null && in_array($attempt["enrollment_status"], ["Pending", "Approved"], true)) {
         $eligibleResult = [
             "eligible" => false,
+            "options" => [],
             "reason" => $attempt["enrollment_status"] === "Pending"
                 ? "You already have a pending application for this enrollment period."
                 : "You already have an approved application for this enrollment period."
@@ -92,8 +97,13 @@ while ($period = $result->fetch_assoc()) {
 
     $period["enrollment_period_id"] = $periodId;
     $period["eligible"] = (bool)$eligibleResult["eligible"];
-    $period["eligible_grade_level"] = $eligibleResult["grade_level"] ?? null;
-    $period["eligible_semester"] = $eligibleResult["semester"] ?? null;
+    $period["eligible_options"] = $eligibleResult["options"];
+    $period["eligible_grade_level"] = count($eligibleResult["options"]) === 1
+        ? $eligibleResult["options"][0]["grade_level"]
+        : null;
+    $period["eligible_semester"] = count($eligibleResult["options"]) === 1
+        ? $eligibleResult["options"][0]["semester"]
+        : null;
     $period["eligibility_message"] = $eligibleResult["reason"] ?? null;
     $period["latest_attempt"] = $attempt === null ? null : [
         "enrollment_id" => (int)$attempt["enrollment_id"],

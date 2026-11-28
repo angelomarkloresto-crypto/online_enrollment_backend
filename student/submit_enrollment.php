@@ -63,12 +63,12 @@ if (!$periodId || $periodId < 1 || !$gradeLevel || $gradeLevel < 7 || $gradeLeve
     exit;
 }
 
-if (stripos($studentTypeRaw, "Returning") !== false) {
-    $studentType = "Returning";
-} elseif (stripos($studentTypeRaw, "Old") !== false) {
-    $studentType = "Old";
-} else {
-    $studentType = "New";
+$studentType = enrollment_period_normalize_student_type($studentTypeRaw);
+if ($studentType === null) {
+    http_response_code(400);
+    echo json_encode(["success" => false, "message" => "Invalid student type."]);
+    $conn->close();
+    exit;
 }
 
 $averageGrade = (float)$averageInput;
@@ -200,6 +200,9 @@ try {
     if (!enrollment_period_date_is_open($period)) {
         throw new DomainException("This enrollment period is not open for submissions.");
     }
+    if ($studentType === "Old" && $gradeLevel === 7) {
+        throw new DomainException("Old students are not eligible for Grade 7.");
+    }
     $semester = enrollment_period_submission_semester($period, $gradeLevel);
 
     $sectionCheck = $conn->prepare(
@@ -240,6 +243,8 @@ try {
         $period,
         $gradeLevel,
         $semester,
+        true,
+        $studentType,
         true
     );
     if (!$eligibility["eligible"]) {

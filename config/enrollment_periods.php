@@ -140,12 +140,48 @@ function enrollment_period_submission_semester(array $period, int $gradeLevel): 
     return $gradeLevel >= 11 ? "1st sem" : null;
 }
 
+function enrollment_period_normalize_student_type(?string $studentType): ?string
+{
+    $normalized = strtolower(trim((string)$studentType));
+    $studentTypes = [
+        "new" => "New",
+        "new student" => "New",
+        "old" => "Old",
+        "old student" => "Old",
+        "returning" => "Returning",
+        "returning student" => "Returning"
+    ];
+    return $studentTypes[$normalized] ?? null;
+}
+
+function enrollment_period_is_continuing_student(?string $studentType): bool
+{
+    return in_array($studentType, ["Old", "Returning"], true);
+}
+
+function enrollment_period_allows_no_history_grade(int $gradeLevel, ?string $studentType): bool
+{
+    $minimumGrade = $studentType === "Old" ? 8 : 7;
+    return enrollment_period_is_continuing_student($studentType)
+        && $gradeLevel >= $minimumGrade
+        && $gradeLevel <= 12;
+}
+
 function enrollment_period_eligibility(
     array $period,
     array $enrollmentHistory,
     int $requestedGrade,
-    ?string $requestedSemester
+    ?string $requestedSemester,
+    ?string $studentType = null,
+    bool $allowContinuingStudentWithoutHistory = false
 ): array {
+    if ($studentType === "Old" && $requestedGrade < 8) {
+        return [
+            "eligible" => false,
+            "reason" => "Old students are not eligible for Grade 7."
+        ];
+    }
+
     $coverage = (string)($period["coverage"] ?? "");
     $schoolYear = (string)($period["school_year"] ?? "");
     $startYear = enrollment_period_school_year_start($schoolYear);
@@ -157,13 +193,36 @@ function enrollment_period_eligibility(
         $previousSchoolYear = ($startYear - 1) . "-" . $startYear;
         $previousYearGrades = [];
         $approvedHistory = [];
+        $hasHistoryOutsideCurrentYear = false;
+        $periodId = filter_var($period["enrollment_period_id"] ?? null, FILTER_VALIDATE_INT);
+        $currentPeriodRejectedAttempts = [];
         foreach ($enrollmentHistory as $enrollment) {
+            if ((string)($enrollment["school_year"] ?? "") !== $schoolYear) {
+                $hasHistoryOutsideCurrentYear = true;
+            }
+            if ((string)($enrollment["school_year"] ?? "") === $schoolYear
+                && ($enrollment["enrollment_status"] ?? "") === "Rejected"
+                && ($periodId === false || $periodId === null
+                    || (int)($enrollment["enrollment_period_id"] ?? 0) === $periodId)) {
+                $currentPeriodRejectedAttempts[] = $enrollment;
+            }
             if (($enrollment["enrollment_status"] ?? "Approved") === "Approved") {
                 $approvedHistory[] = $enrollment;
             }
             if (($enrollment["enrollment_status"] ?? "Approved") === "Approved"
                 && (string)($enrollment["school_year"] ?? "") === $previousSchoolYear) {
                 $previousYearGrades[(int)$enrollment["grade_level"]] = true;
+            }
+        }
+
+        foreach ($currentPeriodRejectedAttempts as $attempt) {
+            $attemptSemester = $attempt["semester"] ?? null;
+            if ((int)($attempt["grade_level"] ?? 0) !== $requestedGrade
+                || $attemptSemester !== $requestedSemester) {
+                return [
+                    "eligible" => false,
+                    "reason" => "A rejected application can only be resubmitted for the same grade and semester."
+                ];
             }
         }
 
@@ -180,8 +239,44 @@ function enrollment_period_eligibility(
             if ($expectedGrade > 12) {
                 return ["eligible" => false, "reason" => "No next grade is available for this student."];
             }
+        } elseif ($allowContinuingStudentWithoutHistory
+            && enrollment_period_is_continuing_student($studentType)
+            && $enrollmentHistory === []) {
+            if (!enrollment_period_allows_no_history_grade($requestedGrade, $studentType)) {
+                return [
+                    "eligible" => false,
+                    "reason" => "The selected grade or semester does not match the student's eligible next grade."
+                ];
+            }
+            $expectedGrade = $requestedGrade;
+        } elseif (enrollment_period_is_continuing_student($studentType)
+            && $enrollmentHistory !== []) {
+            $onlyRejectedCurrentPeriod = !$hasHistoryOutsideCurrentYear
+                && count($approvedHistory) === 0;
+            foreach ($enrollmentHistory as $enrollment) {
+                if ((string)($enrollment["school_year"] ?? "") !== $schoolYear
+                    || ($enrollment["enrollment_status"] ?? "") !== "Rejected"
+                    || ($periodId !== false && $periodId !== null
+                        && (int)($enrollment["enrollment_period_id"] ?? 0) !== $periodId)) {
+                    $onlyRejectedCurrentPeriod = false;
+                }
+            }
+            if ($onlyRejectedCurrentPeriod
+                && enrollment_period_allows_no_history_grade($requestedGrade, $studentType)) {
+                $expectedGrade = $requestedGrade;
+            } else {
+                return [
+                    "eligible" => false,
+                    "reason" => "Existing enrollment history could not establish a valid next grade; Admin review is required."
+                ];
+            }
         } elseif (count($approvedHistory) === 0) {
             $expectedGrade = 7;
+            if ($studentType === "New"
+                && $requestedGrade === 11
+                && $requestedSemester === "1st sem") {
+                $expectedGrade = 11;
+            }
         } else {
             return [
                 "eligible" => false,
@@ -229,14 +324,21 @@ function enrollment_period_eligibility(
             }
         }
 
-        if (count($qualifyingGrades) !== 1) {
+        if ($allowContinuingStudentWithoutHistory
+            && enrollment_period_is_continuing_student($studentType)
+            && $enrollmentHistory === []
+            && in_array($requestedGrade, [11, 12], true)
+            && $requestedSemester === "2nd sem") {
+            $expectedGrade = $requestedGrade;
+        } elseif (count($qualifyingGrades) !== 1) {
             return [
                 "eligible" => false,
                 "reason" => "A unique approved Grade 11 or Grade 12 first-semester enrollment for this school year is required."
             ];
+        } else {
+            $expectedGrade = (int)array_key_first($qualifyingGrades);
         }
 
-        $expectedGrade = (int)array_key_first($qualifyingGrades);
         if ($requestedGrade !== $expectedGrade || $requestedSemester !== "2nd sem") {
             return [
                 "eligible" => false,
@@ -264,10 +366,56 @@ function enrollment_period_eligibility(
     return ["eligible" => false, "reason" => "The enrollment period coverage is invalid."];
 }
 
+function enrollment_period_eligible_options(
+    array $period,
+    array $enrollmentHistory,
+    ?string $studentType = null,
+    bool $allowContinuingStudentWithoutHistory = false
+): array {
+    if (!enrollment_period_date_is_open($period)) {
+        return [
+            "eligible" => false,
+            "options" => [],
+            "reason" => "This enrollment period is not open for submissions."
+        ];
+    }
+
+    $grades = ($period["coverage"] ?? null) === "shs_second_semester" ? [11, 12] : range(7, 12);
+    $options = [];
+    $lastReason = "No eligible grade or semester is available for this enrollment period.";
+
+    foreach ($grades as $grade) {
+        $semester = enrollment_period_submission_semester($period, $grade);
+        $candidate = enrollment_period_eligibility(
+            $period,
+            $enrollmentHistory,
+            $grade,
+            $semester,
+            $studentType,
+            $allowContinuingStudentWithoutHistory
+        );
+        if (!$candidate["eligible"]) {
+            $lastReason = $candidate["reason"] ?? $lastReason;
+            continue;
+        }
+
+        $options[] = [
+            "grade_level" => $candidate["grade_level"],
+            "semester" => $candidate["semester"]
+        ];
+    }
+
+    return [
+        "eligible" => $options !== [],
+        "options" => $options,
+        "reason" => $options === [] ? $lastReason : null
+    ];
+}
+
 function load_student_enrollment_history(EnrollmentPdoConnection $conn, int $studentId, bool $forUpdate = false): array
 {
     $sql =
-        "SELECT school_year, grade_level, semester, enrollment_status
+        "SELECT enrollment_period_id, school_year, grade_level, semester, enrollment_status
          FROM enrollments
          WHERE student_id = ?
          ORDER BY submitted_at DESC, enrollment_id DESC";
@@ -324,12 +472,21 @@ function check_student_period_eligibility(
     array $period,
     int $gradeLevel,
     ?string $semester,
-    bool $forUpdate = false
+    bool $forUpdate = false,
+    ?string $studentType = null,
+    bool $allowContinuingStudentWithoutHistory = false
 ): array {
     if (!enrollment_period_date_is_open($period)) {
         return ["eligible" => false, "reason" => "This enrollment period is not open for submissions."];
     }
 
     $history = load_student_enrollment_history($conn, $studentId, $forUpdate);
-    return enrollment_period_eligibility($period, $history, $gradeLevel, $semester);
+    return enrollment_period_eligibility(
+        $period,
+        $history,
+        $gradeLevel,
+        $semester,
+        $studentType,
+        $allowContinuingStudentWithoutHistory
+    );
 }

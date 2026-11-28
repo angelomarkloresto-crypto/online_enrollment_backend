@@ -34,6 +34,36 @@ assert_period_rule(
     !enrollment_period_eligibility($regularPeriod, [], 8, null)["eligible"],
     "A student without approved history may not choose a higher grade."
 );
+assert_period_rule(
+    enrollment_period_eligibility($regularPeriod, [], 11, "1st sem", "New")["eligible"],
+    "A first-time New student may enter Grade 11 first semester without prior in-system enrollment history."
+);
+assert_period_rule(
+    enrollment_period_eligibility($regularPeriod, [], 11, "1st sem", "Old", true)["eligible"],
+    "An Old student without in-system history may submit for Grade 11 first semester."
+);
+assert_period_rule(
+    enrollment_period_eligibility($regularPeriod, [], 11, "1st sem", "Returning", true)["eligible"]
+        && enrollment_period_eligibility($regularPeriod, [], 8, null, "Returning", true)["eligible"],
+    "A Returning student without in-system history may use the same continuing-student eligibility path."
+);
+assert_period_rule(
+    !enrollment_period_eligibility($regularPeriod, [], 12, "1st sem", "New")["eligible"],
+    "A first-time New student cannot skip the Grade 11 entry grade."
+);
+assert_period_rule(
+    !enrollment_period_eligibility($secondSemesterPeriod, [], 11, "2nd sem", "New")["eligible"],
+    "A first-time New student cannot enter SHS directly in the second semester."
+);
+assert_period_rule(
+    !enrollment_period_eligibility($regularPeriod, [[
+        "school_year" => "2024-2025",
+        "grade_level" => 10,
+        "semester" => null,
+        "enrollment_status" => "Approved"
+    ]], 11, "1st sem", "New")["eligible"],
+    "A New student with older approved history still requires admin review when the previous-year record is missing."
+);
 
 $openGradeSevenPeriod = [
     "enrollment_period_id" => 4,
@@ -71,6 +101,18 @@ assert_period_rule(
         ) !== false
         && strpos($submissionSource, '$semesterInput') === false,
     "Final submission derives the semester from server-validated period data instead of rejecting its display label."
+);
+assert_period_rule(
+    is_string($submissionSource)
+        && strpos($submissionSource, '$studentType = enrollment_period_normalize_student_type($studentTypeRaw);') !== false
+        && strpos($submissionSource, 'if ($studentType === null)') !== false
+        && strpos($submissionSource, '"message" => "Invalid student type."') !== false
+        && strpos(
+            $submissionSource,
+            '$studentType,' . PHP_EOL . '        true' . PHP_EOL . '    );'
+        ) !== false
+        && strpos($submissionSource, '$studentTypeRaw === "New"') === false,
+    "Normalized student type reaches the online eligibility rule without raw-string branching."
 );
 assert_period_rule(
     !enrollment_period_eligibility($openGradeSevenPeriod, [], 8, null)["eligible"],
@@ -151,6 +193,16 @@ $pendingCurrentGradeSeven = [[
 assert_period_rule(
     !enrollment_period_eligibility($regularPeriod, $pendingCurrentGradeSeven, 7, null)["eligible"],
     "An active application for the same school-year term blocks a duplicate."
+);
+$pendingNewGradeEleven = [[
+    "school_year" => "2026-2027",
+    "grade_level" => 11,
+    "semester" => "1st sem",
+    "enrollment_status" => "Pending"
+]];
+assert_period_rule(
+    !enrollment_period_eligibility($regularPeriod, $pendingNewGradeEleven, 11, "1st sem", "New")["eligible"],
+    "A pending New Grade 11 application blocks another first-semester attempt."
 );
 
 $olderApproval = [[

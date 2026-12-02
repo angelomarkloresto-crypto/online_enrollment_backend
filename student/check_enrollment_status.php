@@ -13,6 +13,24 @@ header("Content-Type: application/json");
 $studentId = require_student_id_session($conn);
 require_enrollment_period_schema($conn);
 
+$periodProvided = array_key_exists("enrollment_period_id", $_GET);
+$periodId = $periodProvided
+    ? filter_var($_GET["enrollment_period_id"], FILTER_VALIDATE_INT)
+    : null;
+if ($periodProvided && (!$periodId || $periodId < 1)) {
+    http_response_code(400);
+    echo json_encode(["success" => false, "message" => "A valid enrollment_period_id is required."]);
+    $conn->close();
+    exit;
+}
+if ($periodProvided && load_enrollment_period($conn, (int)$periodId, false) === null) {
+    http_response_code(404);
+    echo json_encode(["success" => false, "message" => "Enrollment period not found."]);
+    $conn->close();
+    exit;
+}
+$periodFilter = $periodProvided ? " AND e.enrollment_period_id = ?" : "";
+
 $stmt = $conn->prepare("
     SELECT e.enrollment_id, e.enrollment_period_id, p.school_year,
            p.coverage, p.semester AS period_semester, e.semester,
@@ -21,7 +39,7 @@ $stmt = $conn->prepare("
     FROM enrollments e
     LEFT JOIN enrollment_periods p ON p.enrollment_period_id = e.enrollment_period_id
     LEFT JOIN sections sec ON sec.section_id = e.section_id
-    WHERE e.student_id = ?
+    WHERE e.student_id = ?" . $periodFilter . "
     ORDER BY e.submitted_at DESC, e.enrollment_id DESC
 ");
 
@@ -33,7 +51,11 @@ if (!$stmt) {
     exit;
 }
 
-$stmt->bind_param("i", $studentId);
+if ($periodFilter !== "") {
+    $stmt->bind_param("ii", $studentId, $periodId);
+} else {
+    $stmt->bind_param("i", $studentId);
+}
 $executed = $stmt->execute();
 if (!$executed) {
    error_log("Student enrollment status query failed: " . $stmt->error);

@@ -567,6 +567,7 @@ if (!$evaluation["success"]) {
         : 0;
     $httpStatus = $evaluation["http_status"] ?? null;
     $providerCode = $evaluation["provider_code"] ?? null;
+    $providerStatus = $evaluation["provider_status"] ?? null;
     $networkCode = $evaluation["network_code"] ?? null;
     $timeoutKind = paddleocr_safe_timeout_kind(
         $evaluation["timeout_kind"] ?? null
@@ -581,6 +582,7 @@ if (!$evaluation["success"]) {
         . " category=" . $category
         . " http_status=" . (is_int($httpStatus) ? (string)$httpStatus : "none")
         . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
+        . " provider_status=" . (is_string($providerStatus) ? $providerStatus : "none")
         . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
         . " network_error_name=" . ($evaluation["network_error_name"] ?? "none")
         . " network_error_code=" . ($evaluation["network_error_code"] ?? "none")

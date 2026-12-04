@@ -135,6 +135,7 @@ $safeFailurePayload = [
     "error_category" => "authentication_error",
     "http_status" => 403,
     "provider_code" => 12004,
+    "provider_status" => "PERMISSION_DENIED",
     "network_code" => "UND_ERR_SOCKET",
     "timeout_kind" => "request_timeout",
     "request_phase" => "job_submission",
@@ -160,6 +161,7 @@ assert_paddleocr_process(
     $safeFailureEvaluation["category"] === "authentication_error"
         && $safeFailureEvaluation["http_status"] === 403
         && $safeFailureEvaluation["provider_code"] === 12004
+            && $safeFailureEvaluation["provider_status"] === "PERMISSION_DENIED"
         && $safeFailureEvaluation["network_code"] === "UND_ERR_SOCKET"
         && $safeFailureEvaluation["network_error_name"] === "TypeError"
         && $safeFailureEvaluation["network_error_code"] === null
@@ -176,6 +178,12 @@ assert_paddleocr_process(
 $unsafeFailurePayload = $safeFailurePayload;
 $unsafeFailurePayload["http_status"] = 999;
 $unsafeFailurePayload["provider_code"] = "secret-token-value";
+$unsafeFailurePayload["provider_status"] = "JAMIE_Q_SAMPLE";
+$unsafeFailurePayload["provider_message"] =
+    "report card: Grade 8 average 91.25; student name: Jamie Q Sample; "
+    . "LRN=123456789012; phone=+639171234567; email=student@example.test; "
+    . "API key=AIzaSyDUMMY123456789012345678901234567890; "
+    . "Bearer fixture-token; malformed provider message";
 $unsafeFailurePayload["network_code"] = "raw provider failure response";
 $unsafeFailurePayload["network_error_name"] = "Bearer secret-token-value";
 $unsafeFailurePayload["network_error_code"] = "raw provider failure response";
@@ -190,9 +198,28 @@ $unsafeFailureExecution = $safeFailureExecution;
 $unsafeFailureExecution["stdout"] = json_encode($unsafeFailurePayload);
 $unsafeFailureExecution["stdout_bytes"] = strlen($unsafeFailureExecution["stdout"]);
 $unsafeFailureEvaluation = paddleocr_evaluate_node_process($unsafeFailureExecution);
+$unsafeFailureEvaluationJson = json_encode($unsafeFailureEvaluation);
+$privateProviderValues = [
+    "Grade 8 average 91.25",
+    "Jamie Q Sample",
+    "JAMIE_Q_SAMPLE",
+    "123456789012",
+    "+639171234567",
+    "student@example.test",
+    "AIzaSyDUMMY123456789012345678901234567890",
+    "fixture-token",
+    "malformed provider message"
+];
+$providerTextAbsent = is_string($unsafeFailureEvaluationJson)
+    && !array_key_exists("provider_message", $unsafeFailureEvaluation);
+foreach ($privateProviderValues as $privateValue) {
+    $providerTextAbsent = $providerTextAbsent
+        && strpos($unsafeFailureEvaluationJson, $privateValue) === false;
+}
 assert_paddleocr_process(
     $unsafeFailureEvaluation["http_status"] === null
         && $unsafeFailureEvaluation["provider_code"] === null
+        && $unsafeFailureEvaluation["provider_status"] === null
         && $unsafeFailureEvaluation["network_code"] === null
         && $unsafeFailureEvaluation["network_error_name"] === null
         && $unsafeFailureEvaluation["network_error_code"] === null
@@ -203,8 +230,17 @@ assert_paddleocr_process(
         && $unsafeFailureEvaluation["timeout_kind"] === null
         && $unsafeFailureEvaluation["request_phase"] === null
         && $unsafeFailureEvaluation["retry_count"] === null
-        && strpos(json_encode($unsafeFailureEvaluation), "secret-token-value") === false,
-    "Untrusted upstream diagnostic fields must be rejected without leaking values."
+        && $providerTextAbsent,
+    "Untrusted provider text must be dropped before diagnostics reach the server log path."
+);
+
+$processSource = file_get_contents(
+    dirname(__DIR__) . DIRECTORY_SEPARATOR . "ocr" . DIRECTORY_SEPARATOR . "process_ocr.php"
+);
+assert_paddleocr_process(
+    is_string($processSource)
+        && strpos($processSource, "provider_message") === false,
+    "The production OCR endpoint must not reference arbitrary provider-message text."
 );
 
 $tokenEnvironment = paddleocr_child_process_environment(

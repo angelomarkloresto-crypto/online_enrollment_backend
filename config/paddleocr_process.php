@@ -55,6 +55,32 @@ function paddleocr_safe_provider_code(mixed $code): ?int
         : null;
 }
 
+function paddleocr_safe_provider_status(mixed $status): ?string
+{
+    $allowedStatuses = [
+        "ABORTED",
+        "ALREADY_EXISTS",
+        "CANCELLED",
+        "DATA_LOSS",
+        "DEADLINE_EXCEEDED",
+        "FAILED_PRECONDITION",
+        "INTERNAL",
+        "INVALID_ARGUMENT",
+        "NOT_FOUND",
+        "OUT_OF_RANGE",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "UNAUTHENTICATED",
+        "UNAVAILABLE",
+        "UNIMPLEMENTED",
+        "UNKNOWN"
+    ];
+
+    return is_string($status) && in_array($status, $allowedStatuses, true)
+        ? $status
+        : null;
+}
+
 function paddleocr_safe_network_code(mixed $code): ?string
 {
     $allowedCodes = [
@@ -164,6 +190,9 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "provider_code" => paddleocr_safe_provider_code(
             $payload["provider_code"] ?? null
+        ),
+        "provider_status" => paddleocr_safe_provider_status(
+            $payload["provider_status"] ?? null
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null

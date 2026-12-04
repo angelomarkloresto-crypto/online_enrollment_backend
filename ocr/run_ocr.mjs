@@ -7,6 +7,24 @@ const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_REQUEST_BYTES = 20 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 300000;
+const PROVIDER_ERROR_STATUSES = new Set([
+  "ABORTED",
+  "ALREADY_EXISTS",
+  "CANCELLED",
+  "DATA_LOSS",
+  "DEADLINE_EXCEEDED",
+  "FAILED_PRECONDITION",
+  "INTERNAL",
+  "INVALID_ARGUMENT",
+  "NOT_FOUND",
+  "OUT_OF_RANGE",
+  "PERMISSION_DENIED",
+  "RESOURCE_EXHAUSTED",
+  "UNAUTHENTICATED",
+  "UNAVAILABLE",
+  "UNIMPLEMENTED",
+  "UNKNOWN"
+]);
 
 const EXTRACTION_PROMPT = [
   "Read the attached document image. Transcribe all visible text faithfully into recognized_text, preserving headings and table rows in Markdown.",
@@ -49,12 +67,34 @@ const RESPONSE_SCHEMA = {
 };
 
 class GeminiOcrFailure extends Error {
-  constructor(category, httpStatus = null, timeoutKind = null) {
+  constructor(category, httpStatus = null, timeoutKind = null, providerError = {}) {
     super(category);
     this.category = category;
     this.httpStatus = httpStatus;
     this.timeoutKind = timeoutKind;
+    this.providerCode = providerError.code ?? null;
+    this.providerStatus = providerError.status ?? null;
   }
+}
+
+function getProviderErrorDiagnostics(providerError) {
+  if (!providerError || typeof providerError !== "object" || Array.isArray(providerError)) {
+    return {};
+  }
+
+  const rawCode = providerError.code;
+  const code = typeof rawCode === "string" && /^[0-9]{1,9}$/.test(rawCode)
+    ? Number(rawCode)
+    : rawCode;
+  const status = typeof providerError.status === "string"
+    && PROVIDER_ERROR_STATUSES.has(providerError.status)
+      ? providerError.status
+      : null;
+
+  return {
+    code: Number.isInteger(code) && code > 0 && code <= 999999999 ? code : null,
+    status
+  };
 }
 
 function detectImageMimeType(imagePath, imageBytes) {
@@ -132,7 +172,9 @@ function failurePayload(error) {
     message: "Gemini OCR request failed.",
     error_category: failure.category,
     http_status: failure.httpStatus,
-    timeout_kind: failure.timeoutKind
+    timeout_kind: failure.timeoutKind,
+    provider_code: failure.providerCode,
+    provider_status: failure.providerStatus
   };
 }
 
@@ -217,23 +259,53 @@ export async function performOcr({
       }
 
       if (!response.ok) {
+        let providerError = null;
+        try {
+          const errorResponse = await response.json();
+          providerError = errorResponse?.error ?? null;
+        } catch {
+          providerError = null;
+        }
+        const providerDiagnostics = getProviderErrorDiagnostics(providerError);
+
         if (response.status === 401 || response.status === 403) {
-          throw new GeminiOcrFailure("authentication_error", response.status);
+          throw new GeminiOcrFailure(
+            "authentication_error",
+            response.status,
+            null,
+            providerDiagnostics
+          );
         }
         if (response.status === 429) {
-          throw new GeminiOcrFailure("rate_limited", response.status);
+          throw new GeminiOcrFailure(
+            "rate_limited",
+            response.status,
+            null,
+            providerDiagnostics
+          );
         }
         if (response.status === 408 || response.status === 504) {
           throw new GeminiOcrFailure(
             "upstream_timeout",
             response.status,
             "request_timeout",
+            providerDiagnostics
           );
         }
         if (response.status >= 500) {
-          throw new GeminiOcrFailure("provider_error", response.status);
+          throw new GeminiOcrFailure(
+            "provider_error",
+            response.status,
+            null,
+            providerDiagnostics
+          );
         }
-        throw new GeminiOcrFailure("invalid_request", response.status);
+        throw new GeminiOcrFailure(
+          "invalid_request",
+          response.status,
+          null,
+          providerDiagnostics
+        );
       }
 
       let providerResponse;

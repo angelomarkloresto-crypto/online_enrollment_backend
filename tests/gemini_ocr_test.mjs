@@ -130,6 +130,106 @@ test("rejects malformed structured JSON", async () => {
   });
 });
 
+test("keeps Gemini HTTP 400 diagnostics structured and excludes provider text", async () => {
+  const apiKey = "fixture-secret-key";
+  await withImage(".jpg", imageBytes, async (imagePath) => {
+    let requestPrompt = "";
+    let imageData = "";
+    const rawProviderMessage = [
+      "Invalid request.",
+      "student name: Jamie Q Sample",
+      "report card text: Grade 8, General Average 91.25",
+      "LRN=123456789012",
+      "phone=+639171234567",
+      "email=student@example.test",
+      `key=${apiKey}`,
+      "Bearer fixture-token"
+    ].join("; ");
+    const result = await performOcr({
+      imagePath,
+      apiKey,
+      fetchImplementation: async (_url, init) => {
+        const requestBody = JSON.parse(init.body);
+        requestPrompt = requestBody.contents[0].parts[0].text;
+        imageData = requestBody.contents[0].parts[1].inlineData.data;
+        return new Response(JSON.stringify({
+          error: {
+            code: 400,
+            status: "INVALID_ARGUMENT",
+            message: `${rawProviderMessage}; prompt=${requestPrompt}; image=${imageData}`,
+            details: [{ privateValue: "must not be copied" }]
+          }
+        }), { status: 400 });
+      }
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(result.error_category, "invalid_request");
+    assert.equal(result.http_status, 400);
+    assert.equal(result.provider_code, 400);
+    assert.equal(result.provider_status, "INVALID_ARGUMENT");
+    assert.equal(Object.hasOwn(result, "provider_message"), false);
+    for (const sensitiveValue of [
+      apiKey,
+      rawProviderMessage,
+      requestPrompt,
+      imageData,
+      "fixture-token",
+      "Jamie Q Sample",
+      "Grade 8, General Average 91.25",
+      "123456789012",
+      "+639171234567",
+      "student@example.test",
+      "must not be copied"
+    ]) {
+      assert.equal(JSON.stringify(result).includes(sensitiveValue), false);
+    }
+  });
+});
+
+test("classifies malformed Gemini HTTP error JSON without exposing its body", async () => {
+  await withImage(".jpg", imageBytes, async (imagePath) => {
+    const result = await performOcr({
+      imagePath,
+      apiKey: "fixture-key",
+      fetchImplementation: async () => new Response(
+        "private malformed provider response",
+        { status: 400 }
+      )
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(result.error_category, "invalid_request");
+    assert.equal(result.http_status, 400);
+    assert.equal(result.provider_code, null);
+    assert.equal(result.provider_status, null);
+    assert.equal(Object.hasOwn(result, "provider_message"), false);
+    assert.equal(JSON.stringify(result).includes("private malformed provider response"), false);
+  });
+});
+
+test("discards unrecognized provider status values", async () => {
+  await withImage(".jpg", imageBytes, async (imagePath) => {
+    const result = await performOcr({
+      imagePath,
+      apiKey: "fixture-key",
+      fetchImplementation: async () => new Response(JSON.stringify({
+        error: {
+          code: 400,
+          status: "JAMIE_Q_SAMPLE",
+          message: "private report-card content"
+        }
+      }), { status: 400 })
+    });
+
+    assert.equal(result.provider_code, 400);
+    assert.equal(result.provider_status, null);
+    assert.equal(Object.hasOwn(result, "provider_message"), false);
+    assert.equal(JSON.stringify(result).includes("JAMIE_Q_SAMPLE"), false);
+    assert.equal(JSON.stringify(result).includes("private report-card content"), false);
+  });
+});
+
 test("classifies invalid Gemini credentials without exposing provider details", async () => {
   for (const status of [401, 403]) {
     await withImage(".jpg", imageBytes, async (imagePath) => {
@@ -158,11 +258,20 @@ test("classifies quota and rate-limit responses without retrying", async () => {
       apiKey: "fixture-key",
       fetchImplementation: async () => {
         attempts += 1;
-        return new Response("quota details", { status: 429 });
+        return new Response(JSON.stringify({
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "Quota exceeded."
+          }
+        }), { status: 429 });
       }
     });
     assert.equal(result.error_category, "rate_limited");
     assert.equal(result.http_status, 429);
+    assert.equal(result.provider_code, 429);
+    assert.equal(result.provider_status, "RESOURCE_EXHAUSTED");
+    assert.equal(Object.hasOwn(result, "provider_message"), false);
     assert.equal(attempts, 1);
   });
 });
@@ -184,14 +293,44 @@ test("classifies provider timeouts and server errors", async () => {
     assert.equal(attempts, 1);
   });
 
+  for (const status of [500, 503]) {
+    await withImage(".jpg", imageBytes, async (imagePath) => {
+      const result = await performOcr({
+        imagePath,
+        apiKey: "fixture-key",
+        fetchImplementation: async () => new Response(JSON.stringify({
+          error: {
+            code: status,
+            status: "INTERNAL",
+            message: "Provider unavailable."
+          }
+        }), { status })
+      });
+      assert.equal(result.error_category, "provider_error");
+      assert.equal(result.http_status, status);
+      assert.equal(result.provider_code, status);
+      assert.equal(result.provider_status, "INTERNAL");
+      assert.equal(Object.hasOwn(result, "provider_message"), false);
+    });
+  }
+});
+
+test("classifies connection failures without provider diagnostics", async () => {
   await withImage(".jpg", imageBytes, async (imagePath) => {
     const result = await performOcr({
       imagePath,
       apiKey: "fixture-key",
-      fetchImplementation: async () => new Response("", { status: 503 })
+      fetchImplementation: async () => {
+        throw new TypeError("fetch failed");
+      }
     });
-    assert.equal(result.error_category, "provider_error");
-    assert.equal(result.http_status, 503);
+
+    assert.equal(result.success, false);
+    assert.equal(result.error_category, "network_error");
+    assert.equal(result.http_status, null);
+    assert.equal(result.provider_code, null);
+    assert.equal(result.provider_status, null);
+    assert.equal(Object.hasOwn(result, "provider_message"), false);
   });
 });
 

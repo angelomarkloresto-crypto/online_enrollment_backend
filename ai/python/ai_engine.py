@@ -83,14 +83,19 @@ def generate_reply(user_message):
 
     try:
         response = requests.post(URL, headers=headers, json=payload, timeout=60)
-        data = response.json()
-        if not isinstance(data, dict) or "choices" not in data:
+        status_code = response.status_code
+        if status_code < 200 or status_code >= 300:
+            try:
+                data = response.json()
+            except requests.exceptions.JSONDecodeError:
+                data = {}
+
             provider_error = data.get("error", {}) if isinstance(data, dict) else {}
             if not isinstance(provider_error, dict):
                 provider_error = {}
             metadata = provider_error.get("metadata", {})
             provider_message = metadata.get("raw", "") if isinstance(metadata, dict) else ""
-            if response.status_code == 429 or provider_error.get("code") == 429:
+            if status_code == 429 or provider_error.get("code") == 429:
                 return {
                     "success": False,
                     "code": 429,
@@ -100,7 +105,35 @@ def generate_reply(user_message):
             return {
                 "success": False,
                 "message": provider_error.get("message", "The AI provider returned an error."),
-                "code": response.status_code if response.status_code >= 400 else 502
+                "code": status_code if status_code >= 400 else 502
+            }
+
+        try:
+            data = response.json()
+        except requests.exceptions.JSONDecodeError:
+            return {
+                "success": False,
+                "message": "The AI provider returned an invalid response.",
+                "code": 502
+            }
+
+        if not isinstance(data, dict) or "choices" not in data:
+            provider_error = data.get("error", {}) if isinstance(data, dict) else {}
+            if not isinstance(provider_error, dict):
+                provider_error = {}
+            metadata = provider_error.get("metadata", {})
+            provider_message = metadata.get("raw", "") if isinstance(metadata, dict) else ""
+            if provider_error.get("code") == 429:
+                return {
+                    "success": False,
+                    "code": 429,
+                    "message": "Hirumi's AI provider is temporarily rate-limited. Please try again shortly.",
+                    "detail": provider_message
+                }
+            return {
+                "success": False,
+                "message": provider_error.get("message", "The AI provider returned an error."),
+                "code": 502
             }
 
         reply = data["choices"][0]["message"]["content"]

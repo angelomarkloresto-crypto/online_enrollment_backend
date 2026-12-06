@@ -168,6 +168,7 @@ test("keeps Gemini HTTP 400 diagnostics structured and excludes provider text", 
     assert.equal(result.http_status, 400);
     assert.equal(result.provider_code, 400);
     assert.equal(result.provider_status, "INVALID_ARGUMENT");
+    assert.equal(result.provider_reason, null);
     assert.equal(Object.hasOwn(result, "provider_message"), false);
     for (const sensitiveValue of [
       apiKey,
@@ -183,6 +184,85 @@ test("keeps Gemini HTTP 400 diagnostics structured and excludes provider text", 
       "must not be copied"
     ]) {
       assert.equal(JSON.stringify(result).includes(sensitiveValue), false);
+    }
+  });
+});
+
+test("classifies only allowlisted Gemini precondition reasons", async () => {
+  const apiKey = "fixture-secret-key";
+  await withImage(".jpg", imageBytes, async (imagePath) => {
+    let requestPrompt = "";
+    let imageData = "";
+    const privateMessage = [
+      "Precondition failed.",
+      "student name: Jamie Q Sample",
+      "report card: General Average 91.25",
+      "LRN=123456789012",
+      "phone=+639171234567",
+      "email=student@example.test",
+      `API key=${apiKey}`,
+      "Bearer fixture-token"
+    ].join("; ");
+    const fixtures = [
+      {
+        message: "User location is not supported for the API use.",
+        expectedReason: "unsupported_location"
+      },
+      {
+        message: "  USER   LOCATION IS NOT SUPPORTED FOR THE API USE!  ",
+        expectedReason: "unsupported_location"
+      },
+      {
+        message: "Billing must be enabled for this project.",
+        expectedReason: "precondition_unclassified"
+      },
+      {
+        message: "Project billing eligibility is unavailable.",
+        expectedReason: "precondition_unclassified"
+      },
+      {
+        message: privateMessage,
+        expectedReason: "precondition_unclassified"
+      }
+    ];
+
+    for (const fixture of fixtures) {
+      const result = await performOcr({
+        imagePath,
+        apiKey,
+        fetchImplementation: async (_url, init) => {
+          const requestBody = JSON.parse(init.body);
+          requestPrompt = requestBody.contents[0].parts[0].text;
+          imageData = requestBody.contents[0].parts[1].inlineData.data;
+          return new Response(JSON.stringify({
+            error: {
+              code: 400,
+              status: "FAILED_PRECONDITION",
+              message: fixture.message
+            }
+          }), { status: 400 });
+        }
+      });
+
+      assert.equal(result.success, false);
+      assert.equal(result.error_category, "invalid_request");
+      assert.equal(result.provider_status, "FAILED_PRECONDITION");
+      assert.equal(result.provider_reason, fixture.expectedReason);
+      assert.equal(Object.hasOwn(result, "provider_message"), false);
+      for (const sensitiveValue of [
+        apiKey,
+        fixture.message,
+        requestPrompt,
+        imageData,
+        "Jamie Q Sample",
+        "General Average 91.25",
+        "123456789012",
+        "+639171234567",
+        "student@example.test",
+        "fixture-token"
+      ]) {
+        assert.equal(JSON.stringify(result).includes(sensitiveValue), false);
+      }
     }
   });
 });
@@ -203,6 +283,7 @@ test("classifies malformed Gemini HTTP error JSON without exposing its body", as
     assert.equal(result.http_status, 400);
     assert.equal(result.provider_code, null);
     assert.equal(result.provider_status, null);
+    assert.equal(result.provider_reason, null);
     assert.equal(Object.hasOwn(result, "provider_message"), false);
     assert.equal(JSON.stringify(result).includes("private malformed provider response"), false);
   });
@@ -224,6 +305,7 @@ test("discards unrecognized provider status values", async () => {
 
     assert.equal(result.provider_code, 400);
     assert.equal(result.provider_status, null);
+    assert.equal(result.provider_reason, null);
     assert.equal(Object.hasOwn(result, "provider_message"), false);
     assert.equal(JSON.stringify(result).includes("JAMIE_Q_SAMPLE"), false);
     assert.equal(JSON.stringify(result).includes("private report-card content"), false);

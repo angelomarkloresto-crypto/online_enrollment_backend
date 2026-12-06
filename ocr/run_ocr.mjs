@@ -25,6 +25,10 @@ const PROVIDER_ERROR_STATUSES = new Set([
   "UNIMPLEMENTED",
   "UNKNOWN"
 ]);
+const PROVIDER_ERROR_REASONS = new Set([
+  "precondition_unclassified",
+  "unsupported_location"
+]);
 
 const EXTRACTION_PROMPT = [
   "Read the attached document image. Transcribe all visible text faithfully into recognized_text, preserving headings and table rows in Markdown.",
@@ -74,7 +78,31 @@ class GeminiOcrFailure extends Error {
     this.timeoutKind = timeoutKind;
     this.providerCode = providerError.code ?? null;
     this.providerStatus = providerError.status ?? null;
+    this.providerReason = PROVIDER_ERROR_REASONS.has(providerError.reason)
+      ? providerError.reason
+      : null;
   }
+}
+
+function classifyProviderErrorReason(providerError, status) {
+  if (status !== "FAILED_PRECONDITION") {
+    return null;
+  }
+
+  const message = providerError.message;
+  if (typeof message !== "string" || message.length > 160) {
+    return "precondition_unclassified";
+  }
+
+  const normalizedMessage = message
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/, "")
+    .toLowerCase();
+
+  return normalizedMessage === "user location is not supported for the api use"
+    ? "unsupported_location"
+    : "precondition_unclassified";
 }
 
 function getProviderErrorDiagnostics(providerError) {
@@ -93,7 +121,8 @@ function getProviderErrorDiagnostics(providerError) {
 
   return {
     code: Number.isInteger(code) && code > 0 && code <= 999999999 ? code : null,
-    status
+    status,
+    reason: classifyProviderErrorReason(providerError, status)
   };
 }
 
@@ -174,7 +203,8 @@ function failurePayload(error) {
     http_status: failure.httpStatus,
     timeout_kind: failure.timeoutKind,
     provider_code: failure.providerCode,
-    provider_status: failure.providerStatus
+    provider_status: failure.providerStatus,
+    provider_reason: failure.providerReason
   };
 }
 

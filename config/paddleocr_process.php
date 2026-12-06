@@ -81,6 +81,18 @@ function paddleocr_safe_provider_status(mixed $status): ?string
         : null;
 }
 
+function paddleocr_safe_provider_reason(mixed $reason): ?string
+{
+    $allowedReasons = [
+        "precondition_unclassified",
+        "unsupported_location"
+    ];
+
+    return is_string($reason) && in_array($reason, $allowedReasons, true)
+        ? $reason
+        : null;
+}
+
 function paddleocr_safe_network_code(mixed $code): ?string
 {
     $allowedCodes = [
@@ -193,6 +205,9 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "provider_status" => paddleocr_safe_provider_status(
             $payload["provider_status"] ?? null
+        ),
+        "provider_reason" => paddleocr_safe_provider_reason(
+            $payload["provider_reason"] ?? null
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null

@@ -136,6 +136,7 @@ $safeFailurePayload = [
     "http_status" => 403,
     "provider_code" => 12004,
     "provider_status" => "PERMISSION_DENIED",
+    "provider_reason" => null,
     "network_code" => "UND_ERR_SOCKET",
     "timeout_kind" => "request_timeout",
     "request_phase" => "job_submission",
@@ -162,6 +163,7 @@ assert_paddleocr_process(
         && $safeFailureEvaluation["http_status"] === 403
         && $safeFailureEvaluation["provider_code"] === 12004
             && $safeFailureEvaluation["provider_status"] === "PERMISSION_DENIED"
+            && $safeFailureEvaluation["provider_reason"] === null
         && $safeFailureEvaluation["network_code"] === "UND_ERR_SOCKET"
         && $safeFailureEvaluation["network_error_name"] === "TypeError"
         && $safeFailureEvaluation["network_error_code"] === null
@@ -175,10 +177,30 @@ assert_paddleocr_process(
     "Only validated upstream diagnostics must pass through the PHP evaluator."
 );
 
+$preconditionPayload = $safeFailurePayload;
+$preconditionPayload["http_status"] = 400;
+$preconditionPayload["provider_code"] = 400;
+$preconditionPayload["provider_status"] = "FAILED_PRECONDITION";
+$preconditionPayload["provider_reason"] = "unsupported_location";
+$preconditionPayload["error_category"] = "invalid_request";
+$preconditionExecution = $safeFailureExecution;
+$preconditionExecution["stdout"] = json_encode($preconditionPayload);
+$preconditionExecution["stdout_bytes"] = strlen($preconditionExecution["stdout"]);
+$preconditionEvaluation = paddleocr_evaluate_node_process($preconditionExecution);
+assert_paddleocr_process(
+    $preconditionEvaluation["category"] === "invalid_request"
+        && $preconditionEvaluation["http_status"] === 400
+        && $preconditionEvaluation["provider_status"] === "FAILED_PRECONDITION"
+        && $preconditionEvaluation["provider_reason"] === "unsupported_location",
+    "The PHP log path must pass through only an allowlisted precondition classification."
+);
+
 $unsafeFailurePayload = $safeFailurePayload;
 $unsafeFailurePayload["http_status"] = 999;
 $unsafeFailurePayload["provider_code"] = "secret-token-value";
 $unsafeFailurePayload["provider_status"] = "JAMIE_Q_SAMPLE";
+$unsafeFailurePayload["provider_reason"] =
+    "student name Jamie Q Sample LRN 123456789012";
 $unsafeFailurePayload["provider_message"] =
     "report card: Grade 8 average 91.25; student name: Jamie Q Sample; "
     . "LRN=123456789012; phone=+639171234567; email=student@example.test; "
@@ -203,6 +225,7 @@ $privateProviderValues = [
     "Grade 8 average 91.25",
     "Jamie Q Sample",
     "JAMIE_Q_SAMPLE",
+    "student name Jamie Q Sample LRN 123456789012",
     "123456789012",
     "+639171234567",
     "student@example.test",
@@ -220,6 +243,7 @@ assert_paddleocr_process(
     $unsafeFailureEvaluation["http_status"] === null
         && $unsafeFailureEvaluation["provider_code"] === null
         && $unsafeFailureEvaluation["provider_status"] === null
+        && $unsafeFailureEvaluation["provider_reason"] === null
         && $unsafeFailureEvaluation["network_code"] === null
         && $unsafeFailureEvaluation["network_error_name"] === null
         && $unsafeFailureEvaluation["network_error_code"] === null
@@ -239,8 +263,12 @@ $processSource = file_get_contents(
 );
 assert_paddleocr_process(
     is_string($processSource)
-        && strpos($processSource, "provider_message") === false,
-    "The production OCR endpoint must not reference arbitrary provider-message text."
+        && strpos($processSource, "provider_message") === false
+        && strpos($processSource, 'paddleocr_public_error_message($category),') !== false
+        && strpos($processSource, '["request_id" => $requestId]') !== false
+        && paddleocr_public_error_message("invalid_request")
+            === "OCR service could not process the image. Please try again later.",
+    "The endpoint must keep provider messages out of logs and preserve its fixed public error response."
 );
 
 $tokenEnvironment = paddleocr_child_process_environment(

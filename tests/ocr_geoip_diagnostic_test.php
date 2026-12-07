@@ -11,6 +11,16 @@ function assert_ocr_geoip_diagnostic(bool $condition, string $message): void
 
 $diagnosticRequestId = str_repeat("a", 16);
 $sensitiveMarker = "fixture-secret-ip-key-and-student-data";
+$sensitiveFallbackFixture = [
+    "ip" => "203.0.113.9",
+    "country_code" => "SG",
+    "name" => "TEST_STUDENT_NAME",
+    "lrn" => "TEST_LRN_123456789012",
+    "phone" => "+639171234567",
+    "email" => "test.student@example.invalid",
+    "api_key" => "TEST_API_KEY",
+    "authorization" => "Bearer TEST_TOKEN"
+];
 $resultCases = [
     [
         "result" => ocr_geoip_diagnostic_lookup(
@@ -137,6 +147,10 @@ foreach ($loggedLines as $index => $line) {
     assert_ocr_geoip_diagnostic(
         strpos($line, "request_id=" . $diagnosticRequestId) !== false
             && strpos($line, "outcome=" . $resultCases[$index]["outcome"]) !== false
+            && (
+                $resultCases[$index]["outcome"] !== "http_failure"
+                || preg_match('/http_status=(503|302)/', $line) === 1
+            )
             && strpos($line, $sensitiveMarker) === false
             && strpos($line, "1.2.3.4") === false
             && strpos($line, "Service unavailable") === false,
@@ -147,6 +161,85 @@ assert_ocr_geoip_diagnostic(
     strpos($loggedLines[0], "country=SG") !== false
         && strpos($loggedLines[0], "body=") === false,
     "Success logs may include only the validated country code."
+);
+
+$fallbackSuccessResult = ocr_geoip_diagnostic_lookup(
+    static fn(): array => [
+        "status" => 429,
+        "body" => $sensitiveMarker
+    ],
+    null,
+    static fn(): array => [
+        "status" => 200,
+        "body" => json_encode($sensitiveFallbackFixture)
+    ]
+);
+$fallbackSuccessLog = "";
+ocr_geoip_diagnostic_log_result(
+    $diagnosticRequestId,
+    $fallbackSuccessResult,
+    static function (string $line) use (&$fallbackSuccessLog): void {
+        $fallbackSuccessLog = $line;
+    }
+);
+assert_ocr_geoip_diagnostic(
+    ($fallbackSuccessResult["outcome"] ?? null) === "country_lookup_success"
+        && ($fallbackSuccessResult["country_code"] ?? null) === "SG"
+        && ($fallbackSuccessResult["primary_http_status"] ?? null) === 429
+        && strpos($fallbackSuccessLog, "outcome=country_lookup_success") !== false
+        && strpos($fallbackSuccessLog, "country=SG primary_http_status=429") !== false,
+    "The ipwho.is fallback must recover a country code and retain the primary HTTP status."
+);
+foreach ($sensitiveFallbackFixture as $key => $value) {
+    if ($key === "country_code") {
+        continue;
+    }
+    assert_ocr_geoip_diagnostic(
+        strpos($fallbackSuccessLog, (string)$value) === false,
+        "Fallback success logs must exclude response fields other than the country code."
+    );
+}
+assert_ocr_geoip_diagnostic(
+    strpos($fallbackSuccessLog, $sensitiveMarker) === false
+        && strpos($fallbackSuccessLog, "body=") === false,
+    "Fallback success logs must exclude primary provider bodies."
+);
+
+$fallbackFailureResult = ocr_geoip_diagnostic_lookup(
+    static fn(): array => [
+        "status" => 429,
+        "body" => $sensitiveMarker
+    ],
+    null,
+    static fn(): array => [
+        "status" => 503,
+        "body" => json_encode([
+            "ip" => "203.0.113.9",
+            "country_code" => "upstream unavailable",
+            "error" => $sensitiveMarker
+        ])
+    ]
+);
+$fallbackFailureLog = "";
+ocr_geoip_diagnostic_log_result(
+    $diagnosticRequestId,
+    $fallbackFailureResult,
+    static function (string $line) use (&$fallbackFailureLog): void {
+        $fallbackFailureLog = $line;
+    }
+);
+assert_ocr_geoip_diagnostic(
+    ($fallbackFailureResult["outcome"] ?? null) === "http_failure"
+        && ($fallbackFailureResult["http_status"] ?? null) === 429
+        && ($fallbackFailureResult["fallback_http_status"] ?? null) === 503
+        && strpos(
+            $fallbackFailureLog,
+            "outcome=http_failure http_status=429 fallback_http_status=503 fallback_outcome=http_failure"
+        ) !== false
+        && strpos($fallbackFailureLog, $sensitiveMarker) === false
+        && strpos($fallbackFailureLog, "203.0.113.9") === false
+        && strpos($fallbackFailureLog, "upstream unavailable") === false,
+    "Fallback failure must expose only numeric statuses and allowlisted classifications."
 );
 
 $lookupCalls = 0;

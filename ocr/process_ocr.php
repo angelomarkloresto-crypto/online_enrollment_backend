@@ -10,6 +10,8 @@ require_once __DIR__ . "/../config/supabase_storage.php";
 require_once __DIR__ . "/../config/ocr_upload.php";
 require_once __DIR__ . "/../config/gemini.php";
 require_once __DIR__ . "/../config/paddleocr_process.php";
+// TEMPORARY: Remove after the Render outbound-location investigation.
+require_once __DIR__ . "/../config/ocr_geoip_diagnostic.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -571,6 +573,16 @@ if (!$evaluation["success"]) {
     $providerReason = paddleocr_safe_provider_reason(
         $evaluation["provider_reason"] ?? null
     );
+    if (
+        $httpStatus === 400
+        && $providerStatus === "FAILED_PRECONDITION"
+        && $providerReason === "unsupported_location"
+    ) {
+        $countryCode = ocr_geoip_diagnostic_country_code();
+        if ($countryCode !== null) {
+            ocr_geoip_diagnostic_log_country($requestId, $countryCode);
+        }
+    }
     $networkCode = $evaluation["network_code"] ?? null;
     $timeoutKind = paddleocr_safe_timeout_kind(
         $evaluation["timeout_kind"] ?? null

@@ -9,107 +9,216 @@ function assert_ocr_geoip_diagnostic(bool $condition, string $message): void
     }
 }
 
-$validCountry = ocr_geoip_diagnostic_country_code(
-    static fn(): array => ["status" => 200, "body" => "SG\n"]
-);
-assert_ocr_geoip_diagnostic(
-    $validCountry === "SG",
-    "A valid country response must normalize to its two-letter uppercase code."
-);
-
-$lowercaseCountry = ocr_geoip_diagnostic_country_code(
-    static fn(): array => ["status" => 200, "body" => " us \n"]
-);
-assert_ocr_geoip_diagnostic(
-    $lowercaseCountry === "US",
-    "Whitespace and lowercase country responses must normalize safely."
-);
-
-$failureResponses = [
-    null,
-    [],
-    ["status" => 503, "body" => "SG"],
-    ["status" => 302, "body" => "SG"],
-    ["status" => "200", "body" => "SG"],
-    ["status" => 200, "body" => "Singapore"],
-    ["status" => 200, "body" => "1.2.3.4"],
-    ["status" => 200, "body" => "{\"country\":\"SG\"}"],
-    ["status" => 200, "body" => "SG\n1.2.3.4"],
-    ["status" => 200, "body" => str_repeat("S", 17)]
+$diagnosticRequestId = str_repeat("a", 16);
+$sensitiveMarker = "fixture-secret-ip-key-and-student-data";
+$resultCases = [
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => "SG\n"]
+        ),
+        "outcome" => "country_lookup_success",
+        "country_code" => "SG"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => " us \n"]
+        ),
+        "outcome" => "country_lookup_success",
+        "country_code" => "US"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(null, false),
+        "outcome" => "curl_unavailable"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["transport_error" => 6]
+        ),
+        "outcome" => "dns_or_connection_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["transport_error" => 7]
+        ),
+        "outcome" => "dns_or_connection_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["transport_error" => 28]
+        ),
+        "outcome" => "timeout"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 503, "body" => "Service unavailable"]
+        ),
+        "outcome" => "http_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => [
+                "status" => 503,
+                "invalid_response" => true
+            ]
+        ),
+        "outcome" => "http_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 302, "body" => "SG"]
+        ),
+        "outcome" => "http_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => "Singapore"]
+        ),
+        "outcome" => "invalid_response"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => "1.2.3.4"]
+        ),
+        "outcome" => "invalid_response"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => "{\"country\":\"SG\"}"]
+        ),
+        "outcome" => "invalid_response"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static fn(): array => ["status" => 200, "body" => str_repeat("S", 17)]
+        ),
+        "outcome" => "invalid_response"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(static fn() => null),
+        "outcome" => "dns_or_connection_failure"
+    ],
+    [
+        "result" => ocr_geoip_diagnostic_lookup(
+            static function () use ($sensitiveMarker): never {
+                throw new RuntimeException($sensitiveMarker);
+            }
+        ),
+        "outcome" => "diagnostic_skipped"
+    ]
 ];
-foreach ($failureResponses as $response) {
-    $countryCode = ocr_geoip_diagnostic_country_code(
-        static fn() => $response
-    );
+
+$loggedLines = [];
+foreach ($resultCases as $case) {
     assert_ocr_geoip_diagnostic(
-        $countryCode === null,
-        "HTTP errors and malformed or oversized responses must produce no country diagnostic."
+        $case["result"]["outcome"] === $case["outcome"],
+        "GeoIP result must map to the expected safe diagnostic outcome."
+    );
+    if (isset($case["country_code"])) {
+        assert_ocr_geoip_diagnostic(
+            ($case["result"]["country_code"] ?? null) === $case["country_code"],
+            "A successful result must retain only the normalized country code."
+        );
+    }
+
+    ocr_geoip_diagnostic_log_result(
+        $diagnosticRequestId,
+        $case["result"],
+        static function (string $line) use (&$loggedLines): void {
+            $loggedLines[] = $line;
+        }
     );
 }
 
-$timeout = ocr_geoip_diagnostic_country_code(
-    static function (): never {
-        throw new RuntimeException("simulated GeoIP timeout");
-    }
-);
 assert_ocr_geoip_diagnostic(
-    $timeout === null,
-    "A GeoIP timeout must be ignored so the caller can continue OCR error handling."
+    count($loggedLines) === count($resultCases),
+    "Every GeoIP outcome must emit one diagnostic line."
+);
+foreach ($loggedLines as $index => $line) {
+    assert_ocr_geoip_diagnostic(
+        strpos($line, "request_id=" . $diagnosticRequestId) !== false
+            && strpos($line, "outcome=" . $resultCases[$index]["outcome"]) !== false
+            && strpos($line, $sensitiveMarker) === false
+            && strpos($line, "1.2.3.4") === false
+            && strpos($line, "Service unavailable") === false,
+        "Diagnostic logs must contain the request ID and safe outcome, never raw values."
+    );
+}
+assert_ocr_geoip_diagnostic(
+    strpos($loggedLines[0], "country=SG") !== false
+        && strpos($loggedLines[0], "body=") === false,
+    "Success logs may include only the validated country code."
 );
 
-$dnsFailure = ocr_geoip_diagnostic_country_code(
-    static function (): never {
-        throw new RuntimeException("simulated DNS lookup failure");
-    }
-);
-assert_ocr_geoip_diagnostic(
-    $dnsFailure === null,
-    "A GeoIP DNS failure must be ignored so the caller can continue OCR error handling."
-);
+$lookupCalls = 0;
+$skipLogs = [];
+$lookup = static function () use (&$lookupCalls): array {
+    $lookupCalls++;
+    return ["status" => 200, "body" => "SG"];
+};
+$logger = static function (string $line) use (&$skipLogs): void {
+    $skipLogs[] = $line;
+};
 
-$unavailable = ocr_geoip_diagnostic_country_code(
-    static fn() => null
-);
-assert_ocr_geoip_diagnostic(
-    $unavailable === null,
-    "An unavailable GeoIP service must produce no diagnostic and no blocking error."
-);
-
-$loggedLines = [];
-$diagnosticRequestId = str_repeat("a", 16);
-ocr_geoip_diagnostic_log_country(
+ocr_geoip_diagnostic_for_provider_failure(
     $diagnosticRequestId,
-    "SG",
-    static function (string $line) use (&$loggedLines): void {
-        $loggedLines[] = $line;
-    }
+    400,
+    "FAILED_PRECONDITION",
+    "precondition_unclassified",
+    $lookup,
+    $logger
 );
 assert_ocr_geoip_diagnostic(
-    $loggedLines === [
-        "OCR outbound country diagnostic request_id="
-            . $diagnosticRequestId
-            . " country=SG"
-    ],
-    "The log must contain only the diagnostic ID and validated country."
+    $lookupCalls === 0
+        && count($skipLogs) === 1
+        && strpos($skipLogs[0], "outcome=diagnostic_skipped") !== false,
+    "A non-location FAILED_PRECONDITION must log skipped without calling GeoIP."
 );
 
-ocr_geoip_diagnostic_log_country(
+ocr_geoip_diagnostic_for_provider_failure(
     $diagnosticRequestId,
-    "1.2.3.4",
-    static function (string $line) use (&$loggedLines): void {
-        $loggedLines[] = $line;
-    }
+    403,
+    "FAILED_PRECONDITION",
+    "unsupported_location",
+    $lookup,
+    $logger
 );
-ocr_geoip_diagnostic_log_country(
-    "invalid-request-id-with-sensitive-data",
-    "SG",
-    static function (string $line) use (&$loggedLines): void {
-        $loggedLines[] = $line;
-    }
+ocr_geoip_diagnostic_for_provider_failure(
+    $diagnosticRequestId,
+    400,
+    "INVALID_ARGUMENT",
+    "unsupported_location",
+    $lookup,
+    $logger
+);
+ocr_geoip_diagnostic_for_provider_failure(
+    $diagnosticRequestId,
+    400,
+    "FAILED_PRECONDITION",
+    "unsupported_location",
+    $lookup,
+    $logger
 );
 assert_ocr_geoip_diagnostic(
-    count($loggedLines) === 1,
-    "Invalid country values and request IDs must never be logged."
+    $lookupCalls === 1
+        && count($skipLogs) === 4
+        && strpos($skipLogs[1], "outcome=diagnostic_skipped") !== false
+        && strpos($skipLogs[2], "outcome=diagnostic_skipped") !== false
+        && strpos($skipLogs[3], "outcome=country_lookup_success country=SG") !== false,
+    "GeoIP lookup must run only for HTTP 400 FAILED_PRECONDITION unsupported_location."
+);
+
+ocr_geoip_diagnostic_for_provider_failure(
+    $diagnosticRequestId,
+    null,
+    null,
+    null,
+    $lookup,
+    $logger
+);
+assert_ocr_geoip_diagnostic(
+    $lookupCalls === 1
+        && count($skipLogs) === 4,
+    "No diagnostic outcome should be logged if no provider response exists."
 );
 
 $endpointSource = file_get_contents(
@@ -120,13 +229,10 @@ $helperSource = file_get_contents(
 );
 assert_ocr_geoip_diagnostic(
     is_string($endpointSource)
-        && strpos($endpointSource, '$httpStatus === 400') !== false
-        && strpos($endpointSource, '$providerStatus === "FAILED_PRECONDITION"') !== false
-        && strpos($endpointSource, '$providerReason === "unsupported_location"') !== false
-        && strpos($endpointSource, 'ocr_geoip_diagnostic_log_country($requestId, $countryCode)') !== false
+        && strpos($endpointSource, 'ocr_geoip_diagnostic_for_provider_failure(') !== false
         && is_string($helperSource)
-        && strpos($helperSource, 'if (!function_exists("curl_init"))') !== false,
-    "The temporary lookup must be guarded for cURL availability and run only for the confirmed location failure."
+        && strpos($helperSource, 'function_exists("curl_init")') !== false,
+    "The endpoint must call the guarded diagnostic dispatcher."
 );
 
 echo "OCR GeoIP diagnostic tests passed." . PHP_EOL;

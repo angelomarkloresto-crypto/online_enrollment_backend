@@ -573,16 +573,12 @@ if (!$evaluation["success"]) {
     $providerReason = paddleocr_safe_provider_reason(
         $evaluation["provider_reason"] ?? null
     );
-    if (
-        $httpStatus === 400
-        && $providerStatus === "FAILED_PRECONDITION"
-        && $providerReason === "unsupported_location"
-    ) {
-        $countryCode = ocr_geoip_diagnostic_country_code();
-        if ($countryCode !== null) {
-            ocr_geoip_diagnostic_log_country($requestId, $countryCode);
-        }
-    }
+    ocr_geoip_diagnostic_for_provider_failure(
+        $requestId,
+        $httpStatus,
+        $providerStatus,
+        $providerReason
+    );
     $networkCode = $evaluation["network_code"] ?? null;
     $timeoutKind = paddleocr_safe_timeout_kind(
         $evaluation["timeout_kind"] ?? null

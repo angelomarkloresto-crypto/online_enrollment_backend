@@ -38,6 +38,44 @@ $secondSemesterPeriod = [
     "coverage" => "shs_second_semester",
     "status" => "Open"
 ];
+$nextSchoolYearPeriod = [
+    "enrollment_period_id" => 20272028,
+    "school_year" => "2027-2028",
+    "coverage" => "all_grade_levels",
+    "status" => "Open"
+];
+$priorSchoolYearGradeSeven = [[
+    "enrollment_period_id" => 20262027,
+    "school_year" => "2026-2027",
+    "grade_level" => 7,
+    "semester" => null,
+    "enrollment_status" => "Approved"
+]];
+$nextSchoolYearOptions = enrollment_period_eligible_options(
+    $nextSchoolYearPeriod,
+    $priorSchoolYearGradeSeven,
+    "Old",
+    true
+);
+assert_old_student_eligibility(
+    array_map(
+        static fn(array $option): array => [$option["grade_level"], $option["semester"]],
+        $nextSchoolYearOptions["options"]
+    ) === [[8, null]]
+        && online_old_student_eligibility(
+            $nextSchoolYearPeriod,
+            $priorSchoolYearGradeSeven,
+            8,
+            null
+        )["eligible"]
+        && !online_old_student_eligibility(
+            $nextSchoolYearPeriod,
+            $priorSchoolYearGradeSeven,
+            9,
+            null
+        )["eligible"],
+    "An Old student approved for Grade 7 in 2026-2027 may enroll in Grade 8, but not skip to Grade 9, in 2027-2028."
+);
 
 foreach ([[8, null], [9, null], [10, null], [11, "1st sem"], [12, "1st sem"]] as [$grade, $semester]) {
     $result = online_old_student_eligibility($allGradePeriod, [], $grade, $semester);

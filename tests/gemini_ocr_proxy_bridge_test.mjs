@@ -115,6 +115,26 @@ test("classifies a Vercel 504 timeout as an upstream timeout", async () => {
   assert.notEqual(result.error_category, "invalid_provider_response");
 });
 
+test("preserves safe proxy configuration errors for Render diagnostics", async () => {
+  const result = await performOcr({
+    proxyUrl,
+    proxySecret,
+    imageUrl,
+    model,
+    fetchImplementation: async () => new Response(JSON.stringify({
+      success: false,
+      http_status: 503,
+      error_category: "configuration_error",
+    }), { status: 503 }),
+  });
+
+  assert.equal(result.success, false);
+  assert.equal(result.error_category, "configuration_error");
+  assert.equal(result.http_status, 503);
+  assert.equal(JSON.stringify(result).includes(proxySecret), false);
+  assert.equal(JSON.stringify(result).includes(imageUrl), false);
+});
+
 test("uses a 65-second default timeout for the proxy request", async () => {
   const originalSetTimeout = globalThis.setTimeout;
   const originalClearTimeout = globalThis.clearTimeout;

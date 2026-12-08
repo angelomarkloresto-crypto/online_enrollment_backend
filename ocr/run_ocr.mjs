@@ -33,6 +33,7 @@ const PROVIDER_ERROR_REASONS = new Set([
 const PROXY_ERROR_CATEGORIES = new Set([
   "api_key_missing",
   "authentication_error",
+  "configuration_error",
   "invalid_ocr_result",
   "invalid_provider_response",
   "invalid_request",

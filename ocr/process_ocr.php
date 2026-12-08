@@ -471,16 +471,6 @@ if (supabase_storage_parse_reference($reference) === null
     || $reference !== ocr_expected_report_card_reference($filename)) {
     respond(false, "Uploaded image reference is invalid.");
 }
-try {
-    $realImagePath = supabase_storage_download_to_temp_file(
-        $reference,
-        "." . strtolower(pathinfo($filename, PATHINFO_EXTENSION))
-    );
-    $ocrTempFiles[] = $realImagePath;
-} catch (Throwable $exception) {
-    error_log("OCR source retrieval failed: " . get_class($exception));
-    respond(false, "Uploaded image could not be retrieved.");
-}
 
 // Locate the existing Node.js OCR bridge.
 $scriptPath = realpath(
@@ -491,10 +481,47 @@ if ($scriptPath === false || !is_file($scriptPath)) {
     respond(false, "OCR script is unavailable.");
 }
 
-$apiKey = gemini_load_api_key();
-if ($apiKey === null) {
+try {
+    $proxyConfiguration = gemini_ocr_proxy_configuration(
+        getenv("GEMINI_OCR_PROXY_URL"),
+        getenv("GEMINI_OCR_PROXY_SECRET")
+    );
+} catch (InvalidArgumentException $exception) {
     http_response_code(503);
     respond(false, "OCR service is not configured. Please contact support.");
+}
+$usingVercelOcrProxy = $proxyConfiguration !== null;
+$realImagePath = null;
+$signedImageUrl = null;
+
+if ($usingVercelOcrProxy) {
+    try {
+        $signedImageUrl = supabase_storage_create_signed_url($reference, 180);
+    } catch (Throwable $exception) {
+        error_log("OCR signed image reference creation failed: " . get_class($exception));
+        http_response_code(503);
+        respond(false, "Uploaded image could not be securely retrieved.");
+    }
+} else {
+    try {
+        $realImagePath = supabase_storage_download_to_temp_file(
+            $reference,
+            "." . strtolower(pathinfo($filename, PATHINFO_EXTENSION))
+        );
+        $ocrTempFiles[] = $realImagePath;
+    } catch (Throwable $exception) {
+        error_log("OCR source retrieval failed: " . get_class($exception));
+        respond(false, "Uploaded image could not be retrieved.");
+    }
+}
+
+$apiKey = null;
+if (!$usingVercelOcrProxy) {
+    $apiKey = gemini_load_api_key();
+    if ($apiKey === null) {
+        http_response_code(503);
+        respond(false, "OCR service is not configured. Please contact support.");
+    }
 }
 
 $nodeExecutable = getenv("NODE_BINARY");
@@ -509,23 +536,40 @@ if (!is_array($environment)) {
     respond(false, "OCR service could not be started.");
 }
 
-unset($environment["PADDLEOCR_ACCESS_TOKEN"], $environment["PADDLEOCR_BASE_URL"]);
-$environment = gemini_child_process_environment($environment, $apiKey);
+unset(
+    $environment["PADDLEOCR_ACCESS_TOKEN"],
+    $environment["PADDLEOCR_BASE_URL"],
+    $environment["GEMINI_CONNECTIVITY_TEST_SECRET"],
+    $environment["GEMINI_OCR_IMAGE_URL"],
+    $environment["GEMINI_OCR_PROXY_URL"],
+    $environment["GEMINI_OCR_PROXY_SECRET"]
+);
+if ($usingVercelOcrProxy) {
+    unset($environment["GEMINI_API_KEY"]);
+    $environment["GEMINI_OCR_PROXY_URL"] = $proxyConfiguration["url"];
+    $environment["GEMINI_OCR_PROXY_SECRET"] = $proxyConfiguration["secret"];
+    $environment["GEMINI_OCR_IMAGE_URL"] = $signedImageUrl;
+} else {
+    $environment = gemini_child_process_environment($environment, $apiKey);
+}
 
 // Execute Node.js without passing the secret in the command string.
 $command = [
     $nodeExecutable,
-    $scriptPath,
-    $realImagePath
+    $scriptPath
 ];
+if (!$usingVercelOcrProxy) {
+    $command[] = $realImagePath;
+}
 
 $requestId = bin2hex(random_bytes(8));
 $execution = paddleocr_execute_node_process(
     $command,
     $environment,
     dirname($scriptPath),
-    960
+    90
 );
+unset($environment["GEMINI_OCR_IMAGE_URL"]);
 
 $evaluation = paddleocr_evaluate_node_process($execution);
 if (!$evaluation["success"]) {
@@ -573,12 +617,14 @@ if (!$evaluation["success"]) {
     $providerReason = paddleocr_safe_provider_reason(
         $evaluation["provider_reason"] ?? null
     );
-    ocr_geoip_diagnostic_for_provider_failure(
-        $requestId,
-        $httpStatus,
-        $providerStatus,
-        $providerReason
-    );
+    if (!$usingVercelOcrProxy) {
+        ocr_geoip_diagnostic_for_provider_failure(
+            $requestId,
+            $httpStatus,
+            $providerStatus,
+            $providerReason
+        );
+    }
     $networkCode = $evaluation["network_code"] ?? null;
     $timeoutKind = paddleocr_safe_timeout_kind(
         $evaluation["timeout_kind"] ?? null
@@ -595,6 +641,7 @@ if (!$evaluation["success"]) {
         . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
         . " provider_status=" . (is_string($providerStatus) ? $providerStatus : "none")
         . " provider_reason=" . ($providerReason ?? "none")
+        . " provider_route=" . ($usingVercelOcrProxy ? "vercel_proxy" : "render_direct")
         . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
         . " network_error_name=" . ($evaluation["network_error_name"] ?? "none")
         . " network_error_code=" . ($evaluation["network_error_code"] ?? "none")

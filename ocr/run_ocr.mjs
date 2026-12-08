@@ -7,6 +7,7 @@ const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_REQUEST_BYTES = 20 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 300000;
+const PROXY_REQUEST_TIMEOUT_MS = 65000;
 const PROVIDER_ERROR_STATUSES = new Set([
   "ABORTED",
   "ALREADY_EXISTS",
@@ -28,6 +29,18 @@ const PROVIDER_ERROR_STATUSES = new Set([
 const PROVIDER_ERROR_REASONS = new Set([
   "precondition_unclassified",
   "unsupported_location"
+]);
+const PROXY_ERROR_CATEGORIES = new Set([
+  "api_key_missing",
+  "authentication_error",
+  "invalid_ocr_result",
+  "invalid_provider_response",
+  "invalid_request",
+  "network_error",
+  "provider_error",
+  "rate_limited",
+  "unsupported_image_format",
+  "upstream_timeout"
 ]);
 
 const EXTRACTION_PROMPT = [
@@ -208,76 +221,163 @@ function failurePayload(error) {
   };
 }
 
+function validateProxyImageUrl(imageUrl) {
+  if (typeof imageUrl !== "string" || imageUrl.length > 8192) {
+    return false;
+  }
+  try {
+    const parsedUrl = new URL(imageUrl);
+    const query = [...parsedUrl.searchParams.keys()];
+    return parsedUrl.protocol === "https:"
+      && parsedUrl.username === ""
+      && parsedUrl.password === ""
+      && parsedUrl.hash === ""
+      && /^\/storage\/v1\/object\/sign\/ocr-temp\/pending\/[a-f0-9]{32}\.(jpg|png)$/i
+        .test(parsedUrl.pathname)
+      && query.length === 1
+      && query[0] === "token"
+      && parsedUrl.searchParams.get("token")?.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function getProxyProviderDiagnostics(payload) {
+  const rawCode = payload?.provider_code;
+  const code = typeof rawCode === "string" && /^[0-9]{1,9}$/.test(rawCode)
+    ? Number(rawCode)
+    : rawCode;
+  const status = typeof payload?.provider_status === "string"
+    && PROVIDER_ERROR_STATUSES.has(payload.provider_status)
+      ? payload.provider_status
+      : null;
+
+  return {
+    code: Number.isInteger(code) && code > 0 && code <= 999999999 ? code : null,
+    status,
+    reason: PROVIDER_ERROR_REASONS.has(payload?.provider_reason)
+      ? payload.provider_reason
+      : null
+  };
+}
+
 export async function performOcr({
   imagePath,
   apiKey = process.env.GEMINI_API_KEY,
   model = process.env.GEMINI_MODEL || DEFAULT_MODEL,
+  proxyUrl = process.env.GEMINI_OCR_PROXY_URL,
+  proxySecret = process.env.GEMINI_OCR_PROXY_SECRET,
+  imageUrl = process.env.GEMINI_OCR_IMAGE_URL,
   fetchImplementation = fetch,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs
 } = {}) {
   try {
-    if (!imagePath || typeof imagePath !== "string") {
-      throw new GeminiOcrFailure("invalid_request");
-    }
-    if (typeof apiKey !== "string" || apiKey.trim() === "") {
-      throw new GeminiOcrFailure("api_key_missing");
-    }
-    if (typeof model !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(model)) {
-      throw new GeminiOcrFailure("invalid_request");
-    }
+    const proxyConfigured = [proxyUrl, proxySecret, imageUrl].some(
+      (value) => typeof value === "string" && value.trim() !== ""
+    );
+    let endpoint;
+    let requestHeaders;
+    let requestBody;
 
-    let imageBytes;
-    try {
-      imageBytes = await readFile(imagePath);
-    } catch {
-      throw new GeminiOcrFailure("invalid_request");
-    }
-    if (imageBytes.length === 0 || imageBytes.length > MAX_IMAGE_BYTES) {
-      throw new GeminiOcrFailure("invalid_request");
-    }
-
-    const mimeType = detectImageMimeType(imagePath, imageBytes);
-    if (mimeType === null) {
-      throw new GeminiOcrFailure("unsupported_image_format");
-    }
-
-    const requestBody = JSON.stringify({
-      contents: [{
-        parts: [
-          { text: EXTRACTION_PROMPT },
-          {
-            inlineData: {
-              mimeType,
-              data: imageBytes.toString("base64")
-            }
-          }
-        ]
-      }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: RESPONSE_SCHEMA,
-        maxOutputTokens: 8192
+    if (proxyConfigured) {
+      if (typeof proxyUrl !== "string"
+        || typeof proxySecret !== "string"
+        || !/^[A-Za-z0-9._~-]{32,256}$/.test(proxySecret)
+        || typeof model !== "string"
+        || !/^[A-Za-z0-9._-]{1,128}$/.test(model)
+        || !validateProxyImageUrl(imageUrl)) {
+        throw new GeminiOcrFailure("invalid_request");
       }
-    });
-    if (Buffer.byteLength(requestBody, "utf8") > MAX_INLINE_REQUEST_BYTES) {
-      throw new GeminiOcrFailure("invalid_request");
+
+      let parsedProxyUrl;
+      try {
+        parsedProxyUrl = new URL(proxyUrl);
+      } catch {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+      if (parsedProxyUrl.protocol !== "https:"
+        || parsedProxyUrl.username !== ""
+        || parsedProxyUrl.password !== ""
+        || parsedProxyUrl.pathname !== "/api/gemini-ocr-proxy"
+        || parsedProxyUrl.search !== ""
+        || parsedProxyUrl.hash !== "") {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+
+      endpoint = proxyUrl;
+      requestHeaders = {
+        "content-type": "application/json",
+        authorization: `Bearer ${proxySecret}`
+      };
+      requestBody = JSON.stringify({ image_url: imageUrl, model });
+    } else {
+      if (!imagePath || typeof imagePath !== "string") {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+      if (typeof apiKey !== "string" || apiKey.trim() === "") {
+        throw new GeminiOcrFailure("api_key_missing");
+      }
+      if (typeof model !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(model)) {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+
+      let imageBytes;
+      try {
+        imageBytes = await readFile(imagePath);
+      } catch {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+      if (imageBytes.length === 0 || imageBytes.length > MAX_IMAGE_BYTES) {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+
+      const mimeType = detectImageMimeType(imagePath, imageBytes);
+      if (mimeType === null) {
+        throw new GeminiOcrFailure("unsupported_image_format");
+      }
+
+      requestBody = JSON.stringify({
+        contents: [{
+          parts: [
+            { text: EXTRACTION_PROMPT },
+            {
+              inlineData: {
+                mimeType,
+                data: imageBytes.toString("base64")
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: RESPONSE_SCHEMA,
+          maxOutputTokens: 8192
+        }
+      });
+      if (Buffer.byteLength(requestBody, "utf8") > MAX_INLINE_REQUEST_BYTES) {
+        throw new GeminiOcrFailure("invalid_request");
+      }
+
+      endpoint = `${API_BASE_URL}${encodeURIComponent(model)}:generateContent`;
+      requestHeaders = {
+        "content-type": "application/json",
+        "x-goog-api-key": apiKey.trim()
+      };
     }
 
-    const endpoint = `${API_BASE_URL}${encodeURIComponent(model)}:generateContent`;
+    const requestTimeoutMs = timeoutMs
+      ?? (proxyConfigured ? PROXY_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       controller.abort(new DOMException("Gemini request timed out.", "TimeoutError"));
-    }, timeoutMs);
+    }, requestTimeoutMs);
 
     try {
       let response;
       try {
         response = await fetchImplementation(endpoint, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-goog-api-key": apiKey.trim()
-          },
+          headers: requestHeaders,
           body: requestBody,
           signal: controller.signal
         });
@@ -289,6 +389,36 @@ export async function performOcr({
       }
 
       if (!response.ok) {
+        if (proxyConfigured) {
+          let proxyError = null;
+          try {
+            proxyError = await response.json();
+          } catch {
+            proxyError = null;
+          }
+          if (controller.signal.aborted) {
+            throw new GeminiOcrFailure("upstream_timeout", null, "request_timeout");
+          }
+          const providerDiagnostics = getProxyProviderDiagnostics(proxyError);
+          const category = PROXY_ERROR_CATEGORIES.has(proxyError?.error_category)
+            ? proxyError.error_category
+            : "provider_error";
+          const httpStatus = Number.isInteger(proxyError?.http_status)
+            && proxyError.http_status >= 100
+            && proxyError.http_status <= 599
+              ? proxyError.http_status
+              : response.status;
+          const timeoutKind = proxyError?.timeout_kind === "request_timeout"
+            ? "request_timeout"
+            : null;
+          throw new GeminiOcrFailure(
+            category,
+            httpStatus,
+            timeoutKind,
+            providerDiagnostics
+          );
+        }
+
         let providerError = null;
         try {
           const errorResponse = await response.json();

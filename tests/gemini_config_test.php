@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . "/../config/gemini.php";
+require_once __DIR__ . "/../config/supabase_storage.php";
 
 function assert_gemini_config(bool $condition, string $message): void
 {
@@ -23,6 +24,86 @@ try {
         gemini_load_api_key() === "environment-only-key",
         "The Gemini key must be read from the process environment."
     );
+    assert_gemini_config(
+        gemini_ocr_proxy_configuration(null, null) === null,
+        "The existing direct Gemini path must remain available when proxy settings are absent."
+    );
+    $proxyConfiguration = gemini_ocr_proxy_configuration(
+        "https://enrollment.example/api/gemini-ocr-proxy",
+        "server-to-server-secret-0123456789abcdef"
+    );
+    assert_gemini_config(
+        $proxyConfiguration === [
+            "url" => "https://enrollment.example/api/gemini-ocr-proxy",
+            "secret" => "server-to-server-secret-0123456789abcdef"
+        ],
+        "The OCR proxy must require an HTTPS endpoint and a dedicated shared secret."
+    );
+    foreach ([
+        ["http://enrollment.example/api/gemini-ocr-proxy", "server-to-server-secret-0123456789abcdef"],
+        ["https://enrollment.example/api/gemini-ocr-proxy?key=value", "server-to-server-secret-0123456789abcdef"],
+        ["https://enrollment.example/other", "server-to-server-secret-0123456789abcdef"],
+        ["https://enrollment.example/api/gemini-ocr-proxy", "short-secret"]
+    ] as [$proxyUrl, $proxySecret]) {
+        $proxyRejected = false;
+        try {
+            gemini_ocr_proxy_configuration($proxyUrl, $proxySecret);
+        } catch (InvalidArgumentException $exception) {
+            $proxyRejected = true;
+        }
+        assert_gemini_config(
+            $proxyRejected,
+            "Malformed or incomplete Gemini OCR proxy configuration must be rejected."
+        );
+    }
+
+    $signedReference = "supabase://ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg";
+    $normalizedSignedUrl = supabase_storage_normalize_signed_url(
+        "/object/sign/ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg?token=private-token",
+        "https://project-ref.supabase.co",
+        $signedReference
+    );
+    assert_gemini_config(
+        $normalizedSignedUrl
+            === "https://project-ref.supabase.co/storage/v1/object/sign/ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg?token=private-token",
+        "A Supabase relative signed URL must normalize to the verified project origin and exact OCR object."
+    );
+    foreach ([
+        "https://attacker.example/storage/v1/object/sign/ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg?token=private-token",
+        "/object/sign/ocr-temp/pending/ffffffffffffffffffffffffffffffff.jpg?token=private-token",
+        "/object/sign/ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg?token=private-token&redirect=https://attacker.example",
+        "/object/sign/ocr-temp/pending/0123456789abcdef0123456789abcdef.jpg"
+    ] as $invalidSignedUrl) {
+        $signedUrlRejected = false;
+        try {
+            supabase_storage_normalize_signed_url(
+                $invalidSignedUrl,
+                "https://project-ref.supabase.co",
+                $signedReference
+            );
+        } catch (SupabaseStorageException $exception) {
+            $signedUrlRejected = true;
+        }
+        assert_gemini_config(
+            $signedUrlRejected,
+            "Signed URLs for another origin, object, or query shape must be rejected."
+        );
+    }
+    foreach ([
+        [$signedReference, 29],
+        ["supabase://ocr-temp/pending/not-a-generated-object.jpg", 180]
+    ] as [$reference, $expiry]) {
+        $signedRequestRejected = false;
+        try {
+            supabase_storage_create_signed_url($reference, $expiry);
+        } catch (InvalidArgumentException $exception) {
+            $signedRequestRejected = true;
+        }
+        assert_gemini_config(
+            $signedRequestRejected,
+            "Only generated OCR objects and short signed URL expirations may be requested."
+        );
+    }
 
     putenv("GEMINI_API_KEY= \t ");
     assert_gemini_config(
@@ -133,8 +214,23 @@ try {
     assert_gemini_config(
         $commandBlock !== ""
             && strpos($commandBlock, '$apiKey') === false
-            && strpos($endpoint, 'unset($environment["PADDLEOCR_ACCESS_TOKEN"]') !== false,
+            && strpos($endpoint, '$environment["PADDLEOCR_ACCESS_TOKEN"]') !== false,
         "The API key must be passed only through the child environment, not command arguments or unrelated PaddleOCR state."
+    );
+    assert_gemini_config(
+        preg_match(
+            '/paddleocr_execute_node_process\(\s*\$command,\s*\$environment,\s*dirname\(\$scriptPath\),\s*90\s*\)/',
+            $endpoint
+        ) === 1,
+        "The OCR Node process must use the 90-second timeout."
+    );
+    $ownershipCheck = strpos($endpoint, '$upload = ocr_get_session_upload($filename, $conn);');
+    $signedUrlCreation = strpos($endpoint, 'supabase_storage_create_signed_url($reference, 180)');
+    assert_gemini_config(
+        $ownershipCheck !== false
+            && $signedUrlCreation !== false
+            && $ownershipCheck < $signedUrlCreation,
+        "The signed image reference must only be created after the session-owned OCR registry lookup."
     );
 } finally {
     if ($originalApiKey === false) {

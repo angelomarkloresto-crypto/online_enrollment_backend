@@ -286,6 +286,184 @@ function supabase_storage_request(string $method, string $bucket, string $object
     return ["status" => $status, "body" => $response];
 }
 
+function supabase_storage_normalize_signed_url(
+    string $signedUrl,
+    string $projectUrl,
+    string $reference
+): string {
+    $parsedReference = supabase_storage_parse_reference($reference);
+    if ($parsedReference === null
+        || $parsedReference["bucket"] !== "ocr-temp"
+        || preg_match('/\Apending\/[a-f0-9]{32}\.(jpg|png)\z/i', $parsedReference["path"]) !== 1) {
+        throw new InvalidArgumentException("Invalid OCR Storage reference.");
+    }
+
+    $projectParts = parse_url($projectUrl);
+    if (!is_array($projectParts)
+        || strtolower((string)($projectParts["scheme"] ?? "")) !== "https"
+        || empty($projectParts["host"])
+        || isset($projectParts["user"])
+        || isset($projectParts["pass"])
+        || isset($projectParts["query"])
+        || isset($projectParts["fragment"])) {
+        throw new InvalidArgumentException("Invalid Supabase project URL.");
+    }
+
+    $signedParts = parse_url($signedUrl);
+    if (!is_array($signedParts)) {
+        throw new SupabaseStorageException(
+            "signed_url_invalid_response",
+            "Supabase Storage returned an invalid signed URL."
+        );
+    }
+    if (isset($signedParts["scheme"]) || isset($signedParts["host"])) {
+        $signedOriginMatches =
+            strtolower((string)($signedParts["scheme"] ?? "")) === "https"
+            && strtolower((string)($signedParts["host"] ?? ""))
+                === strtolower((string)$projectParts["host"])
+            && ($signedParts["port"] ?? null) === ($projectParts["port"] ?? null);
+        if (!$signedOriginMatches) {
+            throw new SupabaseStorageException(
+                "signed_url_invalid_response",
+                "Supabase Storage returned an invalid signed URL."
+            );
+        }
+        $normalizedUrl = $signedUrl;
+    } elseif (str_starts_with($signedUrl, "/storage/v1/object/sign/")) {
+        $normalizedUrl = rtrim($projectUrl, "/") . $signedUrl;
+    } elseif (str_starts_with($signedUrl, "/object/sign/")) {
+        $normalizedUrl = rtrim($projectUrl, "/") . "/storage/v1" . $signedUrl;
+    } else {
+        throw new SupabaseStorageException(
+            "signed_url_invalid_response",
+            "Supabase Storage returned an invalid signed URL."
+        );
+    }
+
+    $normalizedParts = parse_url($normalizedUrl);
+    $encodedPath = implode("/", array_map(
+        "rawurlencode",
+        explode("/", $parsedReference["path"])
+    ));
+    $expectedPath = "/storage/v1/object/sign/ocr-temp/" . $encodedPath;
+    $query = [];
+    parse_str((string)($normalizedParts["query"] ?? ""), $query);
+    if (!is_array($normalizedParts)
+        || strtolower((string)($normalizedParts["scheme"] ?? "")) !== "https"
+        || strtolower((string)($normalizedParts["host"] ?? ""))
+            !== strtolower((string)$projectParts["host"])
+        || ($normalizedParts["port"] ?? null) !== ($projectParts["port"] ?? null)
+        || isset($normalizedParts["user"])
+        || isset($normalizedParts["pass"])
+        || isset($normalizedParts["fragment"])
+        || ($normalizedParts["path"] ?? null) !== $expectedPath
+        || array_keys($query) !== ["token"]
+        || !is_string($query["token"])
+        || $query["token"] === ""
+        || strlen($query["token"]) > 8192) {
+        throw new SupabaseStorageException(
+            "signed_url_invalid_response",
+            "Supabase Storage returned an invalid signed URL."
+        );
+    }
+
+    return $normalizedUrl;
+}
+
+function supabase_storage_create_signed_url(
+    string $reference,
+    int $expiresInSeconds = 180
+): string {
+    $parsedReference = supabase_storage_parse_reference($reference);
+    if ($parsedReference === null
+        || $parsedReference["bucket"] !== "ocr-temp"
+        || preg_match('/\Apending\/[a-f0-9]{32}\.(jpg|png)\z/i', $parsedReference["path"]) !== 1
+        || $expiresInSeconds < 30
+        || $expiresInSeconds > 300) {
+        throw new InvalidArgumentException("Invalid OCR signed URL request.");
+    }
+
+    $configuration = supabase_storage_configuration();
+    $encodedPath = implode("/", array_map(
+        "rawurlencode",
+        explode("/", $parsedReference["path"])
+    ));
+    $url = $configuration["url"]
+        . "/storage/v1/object/sign/ocr-temp/"
+        . $encodedPath;
+    $headers = array_merge(
+        $configuration["auth_headers"],
+        [
+            "Accept: application/json",
+            "Content-Type: application/json"
+        ]
+    );
+    $requestBody = json_encode(
+        ["expiresIn" => $expiresInSeconds],
+        JSON_THROW_ON_ERROR
+    );
+    $curl = curl_init($url);
+    if ($curl === false) {
+        throw new SupabaseStorageException(
+            "curl_initialization_failed",
+            "Supabase Storage signed URL request could not be initialized."
+        );
+    }
+
+    $options = [
+        CURLOPT_CUSTOMREQUEST => "POST",
+        CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_POSTFIELDS => $requestBody,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 15,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2
+    ];
+    if (!curl_setopt_array($curl, $options)) {
+        curl_close($curl);
+        throw new SupabaseStorageException(
+            "curl_configuration_failed",
+            "Supabase Storage signed URL request could not be configured."
+        );
+    }
+
+    $response = curl_exec($curl);
+    $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $curlErrorNumber = curl_errno($curl);
+    curl_close($curl);
+    if (!is_string($response) || $curlErrorNumber !== 0 || strlen($response) > 16384) {
+        throw new SupabaseStorageException(
+            "signed_url_request_failed",
+            "Supabase Storage signed URL request failed."
+        );
+    }
+    if ($status !== 200) {
+        $diagnostic = supabase_storage_error_diagnostic($response);
+        throw new SupabaseStorageHttpException(
+            $status,
+            $diagnostic["code"],
+            $diagnostic["message"]
+        );
+    }
+
+    $payload = json_decode($response, true);
+    if (!is_array($payload) || !is_string($payload["signedURL"] ?? null)) {
+        throw new SupabaseStorageException(
+            "signed_url_invalid_response",
+            "Supabase Storage returned an invalid signed URL response."
+        );
+    }
+
+    return supabase_storage_normalize_signed_url(
+        $payload["signedURL"],
+        $configuration["url"],
+        $reference
+    );
+}
+
 function supabase_storage_upload_file(string $bucket, string $objectPath, string $filePath, string $mime, int $maxBytes): string
 {
     if (!is_file($filePath) || !is_readable($filePath)) {

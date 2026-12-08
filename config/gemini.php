@@ -15,6 +15,39 @@ function gemini_load_api_key(): ?string
     return gemini_normalize_api_key(getenv("GEMINI_API_KEY"));
 }
 
+function gemini_ocr_proxy_configuration(
+    mixed $proxyUrl,
+    mixed $sharedSecret
+): ?array {
+    $proxyUrl = is_string($proxyUrl) ? trim($proxyUrl) : "";
+    $sharedSecret = is_string($sharedSecret) ? trim($sharedSecret) : "";
+    if ($proxyUrl === "" && $sharedSecret === "") {
+        return null;
+    }
+    if ($proxyUrl === ""
+        || strlen($sharedSecret) < 32
+        || preg_match('/\A[A-Za-z0-9._~-]{32,256}\z/', $sharedSecret) !== 1) {
+        throw new InvalidArgumentException("The Gemini OCR proxy is not configured correctly.");
+    }
+
+    $parts = parse_url($proxyUrl);
+    if (!is_array($parts)
+        || strtolower((string)($parts["scheme"] ?? "")) !== "https"
+        || empty($parts["host"])
+        || isset($parts["user"])
+        || isset($parts["pass"])
+        || isset($parts["query"])
+        || isset($parts["fragment"])
+        || ($parts["path"] ?? null) !== "/api/gemini-ocr-proxy") {
+        throw new InvalidArgumentException("The Gemini OCR proxy is not configured correctly.");
+    }
+
+    return [
+        "url" => $proxyUrl,
+        "secret" => $sharedSecret
+    ];
+}
+
 function gemini_child_process_environment(array $environment, string $apiKey): array
 {
     $apiKey = gemini_normalize_api_key($apiKey);

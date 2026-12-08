@@ -87,6 +87,32 @@ test("sends a validated JPEG inline to Gemini and returns the OCR bridge contrac
   });
 });
 
+test("keeps the direct Gemini request timeout at 300 seconds", async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let observedTimeout;
+  globalThis.setTimeout = (_callback, timeout) => {
+    observedTimeout = timeout;
+    return 23;
+  };
+  globalThis.clearTimeout = () => {};
+
+  try {
+    await withImage(".jpg", imageBytes, async (imagePath) => {
+      const result = await performOcr({
+        imagePath,
+        apiKey: "fixture-key",
+        fetchImplementation: async () => providerResponse(extracted),
+      });
+      assert.equal(result.success, true);
+      assert.equal(observedTimeout, 300_000);
+    });
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
 test("accepts readable images with absent fields returned as null", async () => {
   const response = {
     ...extracted,

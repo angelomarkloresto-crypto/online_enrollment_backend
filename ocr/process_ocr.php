@@ -590,6 +590,7 @@ if (!$evaluation["success"]) {
     } elseif (in_array($category, [
         "authentication_error",
         "api_key_missing",
+        "configuration_error",
         "invalid_request",
         "unsupported_image_format",
         "job_failed",
@@ -617,6 +618,9 @@ if (!$evaluation["success"]) {
     $providerReason = paddleocr_safe_provider_reason(
         $evaluation["provider_reason"] ?? null
     );
+    $proxyErrorMessage = paddleocr_safe_proxy_error_message(
+        $evaluation["proxy_error_message"] ?? null
+    );
     if (!$usingVercelOcrProxy) {
         ocr_geoip_diagnostic_for_provider_failure(
             $requestId,
@@ -641,6 +645,7 @@ if (!$evaluation["success"]) {
         . " provider_code=" . (is_int($providerCode) ? (string)$providerCode : "none")
         . " provider_status=" . (is_string($providerStatus) ? $providerStatus : "none")
         . " provider_reason=" . ($providerReason ?? "none")
+        . " proxy_error_message=" . ($proxyErrorMessage ?? "none")
         . " provider_route=" . ($usingVercelOcrProxy ? "vercel_proxy" : "render_direct")
         . " network_code=" . (is_string($networkCode) ? $networkCode : "none")
         . " network_error_name=" . ($evaluation["network_error_name"] ?? "none")
@@ -655,7 +660,11 @@ if (!$evaluation["success"]) {
     );
     if (in_array($category, ["process_timeout", "upstream_timeout"], true)) {
         http_response_code(504);
-    } elseif (in_array($category, ["api_key_missing", "rate_limited"], true)) {
+    } elseif (in_array($category, [
+        "api_key_missing",
+        "configuration_error",
+        "rate_limited"
+    ], true)) {
         http_response_code(503);
     } elseif (in_array($category, ["invalid_request", "unsupported_image_format"], true)) {
         http_response_code(400);

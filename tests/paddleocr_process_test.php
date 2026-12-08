@@ -115,6 +115,28 @@ assert_paddleocr_process(
     "The PHP process bridge must accept only allowlisted Gemini OCR failure categories."
 );
 
+$proxyConfigurationPayload = json_encode([
+    "success" => false,
+    "message" => "Gemini OCR request failed.",
+    "error_category" => "configuration_error",
+    "http_status" => 503,
+    "proxy_error_message" => "SUPABASE_URL_MISSING"
+]);
+$proxyConfigurationExecution = $runFixture(
+    'process.stderr.write("GEMINI_DIAG:configuration_error\n");'
+    . 'process.stdout.write(' . json_encode($proxyConfigurationPayload) . ');'
+    . "process.exitCode=1;"
+);
+$proxyConfigurationEvaluation = paddleocr_evaluate_node_process(
+    $proxyConfigurationExecution
+);
+assert_paddleocr_process(
+    $proxyConfigurationEvaluation["category"] === "configuration_error"
+        && $proxyConfigurationEvaluation["http_status"] === 503
+        && $proxyConfigurationEvaluation["proxy_error_message"] === "SUPABASE_URL_MISSING",
+    "A Vercel 503 configuration failure must retain its safe category, HTTP status, and message."
+);
+
 $invalidPayload = [
     "started" => true,
     "timed_out" => false,
@@ -206,6 +228,8 @@ $unsafeFailurePayload["provider_message"] =
     . "LRN=123456789012; phone=+639171234567; email=student@example.test; "
     . "API key=AIzaSyDUMMY123456789012345678901234567890; "
     . "Bearer fixture-token; malformed provider message";
+$unsafeFailurePayload["proxy_error_message"] =
+    "student name Jamie Sample; signed URL " . $rawMarker;
 $unsafeFailurePayload["network_code"] = "raw provider failure response";
 $unsafeFailurePayload["network_error_name"] = "Bearer secret-token-value";
 $unsafeFailurePayload["network_error_code"] = "raw provider failure response";
@@ -254,6 +278,7 @@ assert_paddleocr_process(
         && $unsafeFailureEvaluation["timeout_kind"] === null
         && $unsafeFailureEvaluation["request_phase"] === null
         && $unsafeFailureEvaluation["retry_count"] === null
+        && $unsafeFailureEvaluation["proxy_error_message"] === null
         && $providerTextAbsent,
     "Untrusted provider text must be dropped before diagnostics reach the server log path."
 );
@@ -264,8 +289,12 @@ $processSource = file_get_contents(
 assert_paddleocr_process(
     is_string($processSource)
         && strpos($processSource, "provider_message") === false
+        && strpos($processSource, 'proxy_error_message="') !== false
+        && strpos($processSource, '"configuration_error"') !== false
         && strpos($processSource, 'paddleocr_public_error_message($category),') !== false
         && strpos($processSource, '["request_id" => $requestId]') !== false
+        && paddleocr_public_error_message("configuration_error")
+            === "OCR service is not configured. Please contact support."
         && paddleocr_public_error_message("invalid_request")
             === "OCR service could not process the image. Please try again later.",
     "The endpoint must keep provider messages out of logs and preserve its fixed public error response."

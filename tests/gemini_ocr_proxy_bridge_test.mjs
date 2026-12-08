@@ -125,12 +125,14 @@ test("preserves safe proxy configuration errors for Render diagnostics", async (
       success: false,
       http_status: 503,
       error_category: "configuration_error",
+      error_message: "SUPABASE_URL_MISSING",
     }), { status: 503 }),
   });
 
   assert.equal(result.success, false);
   assert.equal(result.error_category, "configuration_error");
   assert.equal(result.http_status, 503);
+  assert.equal(result.proxy_error_message, "SUPABASE_URL_MISSING");
   assert.equal(JSON.stringify(result).includes(proxySecret), false);
   assert.equal(JSON.stringify(result).includes(imageUrl), false);
 });

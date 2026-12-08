@@ -43,6 +43,21 @@ const PROXY_ERROR_CATEGORIES = new Set([
   "unsupported_image_format",
   "upstream_timeout"
 ]);
+const PROXY_ERROR_MESSAGES = new Set([
+  "GEMINI_API_KEY_MISSING",
+  "GEMINI_PROVIDER_FAILURE",
+  "GEMINI_RATE_LIMITED",
+  "GEMINI_RESPONSE_INVALID",
+  "OCR_IMAGE_UNSUPPORTED",
+  "OCR_PROXY_CONFIGURATION_ERROR",
+  "OCR_PROXY_FAILURE",
+  "OCR_REQUEST_INVALID",
+  "PROXY_AUTHENTICATION_FAILED",
+  "PROXY_SECRET_MISSING_OR_INVALID",
+  "SUPABASE_URL_MISSING",
+  "UPSTREAM_NETWORK_FAILURE",
+  "UPSTREAM_REQUEST_TIMEOUT"
+]);
 
 const EXTRACTION_PROMPT = [
   "Read the attached document image. Transcribe all visible text faithfully into recognized_text, preserving headings and table rows in Markdown.",
@@ -85,7 +100,13 @@ const RESPONSE_SCHEMA = {
 };
 
 class GeminiOcrFailure extends Error {
-  constructor(category, httpStatus = null, timeoutKind = null, providerError = {}) {
+  constructor(
+    category,
+    httpStatus = null,
+    timeoutKind = null,
+    providerError = {},
+    proxyErrorMessage = null
+  ) {
     super(category);
     this.category = category;
     this.httpStatus = httpStatus;
@@ -94,6 +115,9 @@ class GeminiOcrFailure extends Error {
     this.providerStatus = providerError.status ?? null;
     this.providerReason = PROVIDER_ERROR_REASONS.has(providerError.reason)
       ? providerError.reason
+      : null;
+    this.proxyErrorMessage = PROXY_ERROR_MESSAGES.has(proxyErrorMessage)
+      ? proxyErrorMessage
       : null;
   }
 }
@@ -218,7 +242,8 @@ function failurePayload(error) {
     timeout_kind: failure.timeoutKind,
     provider_code: failure.providerCode,
     provider_status: failure.providerStatus,
-    provider_reason: failure.providerReason
+    provider_reason: failure.providerReason,
+    proxy_error_message: failure.proxyErrorMessage
   };
 }
 
@@ -412,11 +437,15 @@ export async function performOcr({
           const timeoutKind = proxyError?.timeout_kind === "request_timeout"
             ? "request_timeout"
             : null;
+          const proxyErrorMessage = PROXY_ERROR_MESSAGES.has(proxyError?.error_message)
+            ? proxyError.error_message
+            : null;
           throw new GeminiOcrFailure(
             category,
             httpStatus,
             timeoutKind,
-            providerDiagnostics
+            providerDiagnostics,
+            proxyErrorMessage
           );
         }
 

@@ -6,6 +6,7 @@ function paddleocr_safe_error_category(mixed $category): ?string
         "empty_stdout",
         "authentication_error",
         "api_key_missing",
+        "configuration_error",
         "invalid_json",
         "invalid_ocr_result",
         "invalid_provider_response",
@@ -165,6 +166,29 @@ function paddleocr_safe_error_message(mixed $message): ?string
         : null;
 }
 
+function paddleocr_safe_proxy_error_message(mixed $message): ?string
+{
+    $allowedMessages = [
+        "GEMINI_API_KEY_MISSING",
+        "GEMINI_PROVIDER_FAILURE",
+        "GEMINI_RATE_LIMITED",
+        "GEMINI_RESPONSE_INVALID",
+        "OCR_IMAGE_UNSUPPORTED",
+        "OCR_PROXY_CONFIGURATION_ERROR",
+        "OCR_PROXY_FAILURE",
+        "OCR_REQUEST_INVALID",
+        "PROXY_AUTHENTICATION_FAILED",
+        "PROXY_SECRET_MISSING_OR_INVALID",
+        "SUPABASE_URL_MISSING",
+        "UPSTREAM_NETWORK_FAILURE",
+        "UPSTREAM_REQUEST_TIMEOUT"
+    ];
+
+    return is_string($message) && in_array($message, $allowedMessages, true)
+        ? $message
+        : null;
+}
+
 function paddleocr_safe_request_phase(mixed $phase): ?string
 {
     $allowedPhases = [
@@ -208,6 +232,9 @@ function paddleocr_node_failure_diagnostics(array $payload): array
         ),
         "provider_reason" => paddleocr_safe_provider_reason(
             $payload["provider_reason"] ?? null
+        ),
+        "proxy_error_message" => paddleocr_safe_proxy_error_message(
+            $payload["proxy_error_message"] ?? null
         ),
         "network_code" => paddleocr_safe_network_code(
             $payload["network_code"] ?? null
@@ -546,6 +573,7 @@ function paddleocr_public_error_message(string $category): string
         case "upstream_timeout":
             return "OCR processing timed out. Please try again.";
         case "api_key_missing":
+        case "configuration_error":
             return "OCR service is not configured. Please contact support.";
         case "unsupported_image_format":
             return "Please upload a valid JPEG or PNG image.";

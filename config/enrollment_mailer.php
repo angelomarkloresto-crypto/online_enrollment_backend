@@ -69,6 +69,64 @@ function enrollment_email_exception_failure(Throwable $exception): array
     );
 }
 
+function enrollment_email_smtp_configuration(?array $privateConfiguration = null): array
+{
+    $environmentNames = [
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USERNAME",
+        "SMTP_PASSWORD",
+        "SMTP_ENCRYPTION",
+        "SMTP_FROM_EMAIL",
+        "SMTP_FROM_NAME",
+        "EMAIL_SCHOOL_NAME"
+    ];
+    $hasEnvironmentConfiguration = false;
+    foreach ($environmentNames as $environmentName) {
+        $environmentValue = getenv($environmentName);
+        if ($environmentValue !== false && trim($environmentValue) !== "") {
+            $hasEnvironmentConfiguration = true;
+            break;
+        }
+    }
+
+    if ($hasEnvironmentConfiguration) {
+        $privateConfiguration = [];
+        foreach ($environmentNames as $environmentName) {
+            $privateConfiguration[$environmentName] = getenv($environmentName) ?: "";
+        }
+        return [
+            "host" => trim((string)$privateConfiguration["SMTP_HOST"]),
+            "port" => filter_var(trim((string)$privateConfiguration["SMTP_PORT"]), FILTER_VALIDATE_INT),
+            "username" => trim((string)$privateConfiguration["SMTP_USERNAME"]),
+            "password" => (string)$privateConfiguration["SMTP_PASSWORD"],
+            "encryption" => strtolower(trim((string)$privateConfiguration["SMTP_ENCRYPTION"])),
+            "from_address" => trim((string)$privateConfiguration["SMTP_FROM_EMAIL"]),
+            "from_name" => (string)$privateConfiguration["SMTP_FROM_NAME"],
+            "school_name" => (string)$privateConfiguration["EMAIL_SCHOOL_NAME"]
+        ];
+    }
+
+    if ($privateConfiguration === null) {
+        $configurationPath = __DIR__ . "/private-config/smtp-config.php";
+        $loadedConfiguration = is_file($configurationPath)
+            ? require $configurationPath
+            : [];
+        $privateConfiguration = is_array($loadedConfiguration) ? $loadedConfiguration : [];
+    }
+
+    return [
+        "host" => trim((string)($privateConfiguration["host"] ?? "")),
+        "port" => filter_var(trim((string)($privateConfiguration["port"] ?? "")), FILTER_VALIDATE_INT),
+        "username" => trim((string)($privateConfiguration["username"] ?? "")),
+        "password" => (string)($privateConfiguration["password"] ?? ""),
+        "encryption" => strtolower(trim((string)($privateConfiguration["encryption"] ?? ""))),
+        "from_address" => trim((string)($privateConfiguration["from_address"] ?? "")),
+        "from_name" => (string)($privateConfiguration["from_name"] ?? ""),
+        "school_name" => (string)($privateConfiguration["school_name"] ?? "")
+    ];
+}
+
 function attempt_enrollment_approval_email(array $data, ?callable $mailerFactory = null): array
 {
     try {
@@ -108,14 +166,16 @@ function send_enrollment_approval_email(array $data, ?callable $mailerFactory = 
         return ["sent" => false, "skipped" => true, "error" => null];
     }
 
-    $smtpHost = trim((string)getenv("SMTP_HOST"));
-    $smtpPort = filter_var(trim((string)getenv("SMTP_PORT")), FILTER_VALIDATE_INT);
-    $smtpUsername = trim((string)getenv("SMTP_USERNAME"));
-    $smtpPassword = preg_replace('/\s+/', "", (string)getenv("SMTP_PASSWORD")) ?? "";
-    $fromEmail = trim((string)getenv("SMTP_FROM_EMAIL"));
-    $fromNameRaw = (string)getenv("SMTP_FROM_NAME");
+    $smtpConfiguration = enrollment_email_smtp_configuration();
+    $smtpHost = $smtpConfiguration["host"];
+    $smtpPort = $smtpConfiguration["port"];
+    $smtpUsername = $smtpConfiguration["username"];
+    $smtpPassword = preg_replace('/\s+/', "", $smtpConfiguration["password"]) ?? "";
+    $smtpEncryption = $smtpConfiguration["encryption"];
+    $fromEmail = $smtpConfiguration["from_address"];
+    $fromNameRaw = $smtpConfiguration["from_name"];
     $fromName = trim($fromNameRaw);
-    $schoolNameRaw = (string)getenv("EMAIL_SCHOOL_NAME");
+    $schoolNameRaw = $smtpConfiguration["school_name"];
     $schoolName = trim($schoolNameRaw);
 
     if ($schoolName === "") {
@@ -124,7 +184,12 @@ function send_enrollment_approval_email(array $data, ?callable $mailerFactory = 
     if ($fromName === "") {
         $fromName = $schoolName;
     }
-    if ($smtpHost !== "smtp.gmail.com" || $smtpPort !== 587
+    if ($smtpEncryption === "") {
+        $smtpEncryption = $smtpPort === 465 ? "ssl" : ($smtpPort === 587 ? "tls" : "");
+    }
+    $validSmtpTransport = ($smtpPort === 465 && $smtpEncryption === "ssl")
+        || ($smtpPort === 587 && in_array($smtpEncryption, ["tls", "starttls"], true));
+    if ($smtpHost !== "smtp.gmail.com" || !$validSmtpTransport
         || !filter_var($smtpUsername, FILTER_VALIDATE_EMAIL)
         || $smtpPassword === ""
         || !filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
@@ -212,7 +277,7 @@ function send_enrollment_approval_email(array $data, ?callable $mailerFactory = 
     $mailer->SMTPAuth = true;
     $mailer->Username = $smtpUsername;
     $mailer->Password = $smtpPassword;
-    $mailer->SMTPSecure = "tls";
+    $mailer->SMTPSecure = $smtpEncryption === "starttls" ? "tls" : $smtpEncryption;
     $mailer->Port = $smtpPort;
     $mailer->Timeout = 30;
     $mailer->CharSet = "UTF-8";

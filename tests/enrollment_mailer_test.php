@@ -70,6 +70,7 @@ $environmentNames = [
     "SMTP_PORT",
     "SMTP_USERNAME",
     "SMTP_PASSWORD",
+    "SMTP_ENCRYPTION",
     "SMTP_FROM_EMAIL",
     "SMTP_FROM_NAME",
     "EMAIL_SCHOOL_NAME"
@@ -92,6 +93,45 @@ try {
         "SMTP_PORT" => "587",
         "SMTP_USERNAME" => "sender@example.test",
         "SMTP_PASSWORD" => "fake-app-password",
+        "SMTP_FROM_EMAIL" => "sender@example.test",
+        "SMTP_FROM_NAME" => "Gogon High School",
+        "EMAIL_SCHOOL_NAME" => "Gogon High School"
+    ]);
+
+    set_enrollment_mailer_environment([
+        "SMTP_HOST" => null,
+        "SMTP_PORT" => null,
+        "SMTP_USERNAME" => null,
+        "SMTP_PASSWORD" => null,
+        "SMTP_ENCRYPTION" => null,
+        "SMTP_FROM_EMAIL" => null,
+        "SMTP_FROM_NAME" => null,
+        "EMAIL_SCHOOL_NAME" => null
+    ]);
+    $privateConfiguration = enrollment_email_smtp_configuration([
+        "host" => "smtp.gmail.com",
+        "port" => 465,
+        "username" => "sender@example.test",
+        "password" => "fake-app-password",
+        "encryption" => "ssl",
+        "from_address" => "sender@example.test",
+        "from_name" => "Gogon High School",
+        "school_name" => "Gogon High School"
+    ]);
+    assert_enrollment_mailer(
+        $privateConfiguration["host"] === "smtp.gmail.com"
+            && $privateConfiguration["port"] === 465
+            && $privateConfiguration["encryption"] === "ssl"
+            && $privateConfiguration["from_address"] === "sender@example.test",
+        "Private SMTP configuration must map Gmail SSL settings without exposing credentials."
+    );
+
+    set_enrollment_mailer_environment([
+        "SMTP_HOST" => "smtp.gmail.com",
+        "SMTP_PORT" => "587",
+        "SMTP_USERNAME" => "sender@example.test",
+        "SMTP_PASSWORD" => "fake-app-password",
+        "SMTP_ENCRYPTION" => null,
         "SMTP_FROM_EMAIL" => "sender@example.test",
         "SMTP_FROM_NAME" => "Gogon High School",
         "EMAIL_SCHOOL_NAME" => "Gogon High School"
@@ -131,6 +171,50 @@ try {
             && strpos($mailer->AltBody, "Grade Level: 11") !== false,
         "Valid SMTP configuration must send the existing confirmation through STARTTLS."
     );
+
+    set_enrollment_mailer_environment([
+        "SMTP_PORT" => "465",
+        "SMTP_ENCRYPTION" => "ssl"
+    ]);
+    $sslMailer = new EnrollmentMailerTestDouble();
+    $sslSent = send_enrollment_approval_email(
+        $messageData,
+        static function () use ($sslMailer): EnrollmentMailerTestDouble {
+            return $sslMailer;
+        }
+    );
+    assert_enrollment_mailer(
+        $sslSent["sent"]
+            && $sslMailer->Host === "smtp.gmail.com"
+            && $sslMailer->Port === 465
+            && $sslMailer->SMTPSecure === "ssl"
+            && $sslMailer->from === ["sender@example.test", "Gogon High School"]
+            && $sslMailer->recipients === ["student@example.test"],
+        "Valid Gmail port 465 configuration must send through implicit SSL to the configured recipient."
+    );
+
+    set_enrollment_mailer_environment([
+        "SMTP_PORT" => "465",
+        "SMTP_ENCRYPTION" => "tls"
+    ]);
+    $invalidTransportMailerFactoryCalls = 0;
+    $invalidTransport = send_enrollment_approval_email(
+        $messageData,
+        static function () use (&$invalidTransportMailerFactoryCalls): EnrollmentMailerTestDouble {
+            $invalidTransportMailerFactoryCalls++;
+            return new EnrollmentMailerTestDouble();
+        }
+    );
+    assert_enrollment_mailer(
+        !$invalidTransport["sent"]
+            && $invalidTransport["failure_code"] === "invalid_smtp_configuration"
+            && $invalidTransportMailerFactoryCalls === 0,
+        "Mismatched Gmail port and encryption must fail before PHPMailer initialization."
+    );
+    set_enrollment_mailer_environment([
+        "SMTP_PORT" => "587",
+        "SMTP_ENCRYPTION" => null
+    ]);
 
     $mailerFactoryCalls = 0;
     set_enrollment_mailer_environment(["SMTP_PASSWORD" => null]);
@@ -254,9 +338,9 @@ try {
             && is_string($dockerSource)
             && isset($composerManifest["require"]["phpmailer/phpmailer"])
             && strpos($mailerSource, 'vendor/autoload.php') !== false
-            && strpos($mailerSource, 'getenv("SMTP_HOST")') !== false
+            && strpos($mailerSource, '"SMTP_HOST"') !== false
             && strpos($mailerSource, 'SMTPAuth = true') !== false
-            && strpos($mailerSource, 'SMTPSecure = "tls"') !== false
+            && strpos($mailerSource, '$mailer->SMTPSecure = $smtpEncryption') !== false
             && $approvalPendingCheck !== false
             && $approvalEmailAttempt !== false
             && $approvalPendingCheck < $approvalEmailAttempt
@@ -268,11 +352,14 @@ try {
             && $retryFailedCheck !== false
             && $retryClaim !== false
             && $retryEmailAttempt !== false
+            && strpos($retrySource, '"email" => $emailRecord["recipient_email"]') !== false
             && $retryFailedCheck < $retryClaim
             && $retryClaim < $retryEmailAttempt
+            && strpos($retrySource, "SET status = 'Pending', error_details = NULL") !== false
             && strpos($retrySource, '$conn->commit()') < $retryEmailAttempt
+            && strpos($retrySource, 'attempt_count = attempt_count + 1') !== false
             && strpos($retrySource, 'WHERE email_log_id = ? AND status = \'Pending\'') !== false,
-        "Approval ordering, duplicate approval prevention, and failed-only transactional retry must remain intact."
+        "Approval ordering, recipient snapshot use, duplicate-send protection, and failed-only transactional retry must remain intact."
     );
 
     echo "Enrollment mailer tests passed.\n";

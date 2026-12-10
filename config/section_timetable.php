@@ -102,12 +102,110 @@ function section_is_valid_time(string $time): bool
     return preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time) === 1;
 }
 
+function section_timetable_intervals_overlap(
+    string $newStart,
+    string $newEnd,
+    string $existingStart,
+    string $existingEnd
+): bool {
+    $normalize = static function (string $time): ?string {
+        $time = trim($time);
+        if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time)) {
+            return null;
+        }
+        return strlen($time) === 5 ? $time . ":00" : $time;
+    };
+    $newStart = $normalize($newStart);
+    $newEnd = $normalize($newEnd);
+    $existingStart = $normalize($existingStart);
+    $existingEnd = $normalize($existingEnd);
+    if ($newStart === null || $newEnd === null
+        || $existingStart === null || $existingEnd === null) {
+        return false;
+    }
+    return $newStart < $existingEnd && $newEnd > $existingStart;
+}
+
+function validate_section_timetable_cross_section_conflicts(
+    EnrollmentPdoConnection $conn,
+    int $sectionId,
+    array $subjects
+): void {
+    $sectionStmt = $conn->prepare(
+        "SELECT grade_level, section_name FROM sections WHERE section_id = ?"
+    );
+    if (!$sectionStmt) {
+        throw new RuntimeException("Could not load the section grade for schedule validation.");
+    }
+    $sectionStmt->bind_param("i", $sectionId);
+    if (!$sectionStmt->execute()) {
+        $sectionStmt->close();
+        throw new RuntimeException("Could not load the section grade for schedule validation.");
+    }
+    $section = $sectionStmt->get_result()->fetch_assoc();
+    $sectionStmt->close();
+    if (!is_array($section)) {
+        throw new InvalidArgumentException("The selected section was not found.");
+    }
+
+    $gradeLevel = (int)$section["grade_level"];
+    $sectionName = (string)$section["section_name"];
+    $existingStmt = $conn->prepare(
+        "SELECT t.day, t.subject_name, t.start_time, t.end_time, t.section_id
+         FROM timetable t
+         INNER JOIN sections s ON s.section_id = t.section_id
+         WHERE s.grade_level = ? AND t.section_id <> ?"
+    );
+    if (!$existingStmt) {
+        throw new RuntimeException("Could not load same-grade timetable conflicts.");
+    }
+    $existingStmt->bind_param("ii", $gradeLevel, $sectionId);
+    if (!$existingStmt->execute()) {
+        $existingStmt->close();
+        throw new RuntimeException("Could not load same-grade timetable conflicts.");
+    }
+    $existingResult = $existingStmt->get_result();
+    $existing = [];
+    while ($row = $existingResult->fetch_assoc()) {
+        $existing[] = $row;
+    }
+    $existingResult->free();
+    $existingStmt->close();
+
+    foreach ($subjects as $subject) {
+        $subjectName = trim((string)$subject["subject_name"]);
+        foreach ($subject["schedules"] as $schedule) {
+            foreach ($existing as $other) {
+                if (strcasecmp(trim($subjectName), trim((string)$other["subject_name"])) !== 0
+                    || (string)$schedule["day"] !== (string)$other["day"]) {
+                    continue;
+                }
+                if (section_timetable_intervals_overlap(
+                    (string)$schedule["start_time"],
+                    (string)$schedule["end_time"],
+                    (string)$other["start_time"],
+                    (string)$other["end_time"]
+                )) {
+                    throw new DomainException(
+                        "Scheduling conflict: " . $subjectName
+                        . " overlaps another section in Grade " . $gradeLevel
+                        . " on " . (string)$schedule["day"]
+                        . " for " . $sectionName
+                        . "; no invalid schedule was saved."
+                    );
+                }
+            }
+        }
+    }
+}
+
 function insert_section_timetable(
     EnrollmentPdoConnection $conn,
     int $sectionId,
     array $settings,
     array $subjects
 ): int {
+    validate_section_timetable_cross_section_conflicts($conn, $sectionId, $subjects);
     $allSchedules = [];
     foreach ($subjects as $subject) {
         foreach ($subject["schedules"] as $schedule) {

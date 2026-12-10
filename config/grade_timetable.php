@@ -38,6 +38,130 @@ function grade_timetable_format_minutes(int $minutes): string
     return sprintf("%02d:%02d:00", intdiv($minutes, 60), $minutes % 60);
 }
 
+function grade_timetable_normalize_schedule_time(string $time): ?string
+{
+    $time = trim($time);
+    if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time)) {
+        return null;
+    }
+    return strlen($time) === 5 ? $time . ":00" : $time;
+}
+
+function grade_timetable_intervals_overlap(
+    string $newStart,
+    string $newEnd,
+    string $existingStart,
+    string $existingEnd
+): bool {
+    $newStart = grade_timetable_normalize_schedule_time($newStart);
+    $newEnd = grade_timetable_normalize_schedule_time($newEnd);
+    $existingStart = grade_timetable_normalize_schedule_time($existingStart);
+    $existingEnd = grade_timetable_normalize_schedule_time($existingEnd);
+    if ($newStart === null || $newEnd === null
+        || $existingStart === null || $existingEnd === null) {
+        return false;
+    }
+    return $newStart < $existingEnd && $newEnd > $existingStart;
+}
+
+function grade_timetable_conflict_key(string $day, string $subjectName): string
+{
+    return strtolower(trim($day)) . "|" . strtolower(trim($subjectName));
+}
+
+function grade_timetable_register_assignment(
+    array &$registry,
+    string $day,
+    string $subjectName,
+    string $startTime,
+    string $endTime,
+    int $sectionId
+): void {
+    $key = grade_timetable_conflict_key($day, $subjectName);
+    $registry[$key][] = [
+        "section_id" => $sectionId,
+        "start_time" => $startTime,
+        "end_time" => $endTime
+    ];
+}
+
+function grade_timetable_assignment_conflicts(
+    array $registry,
+    string $day,
+    string $subjectName,
+    string $startTime,
+    string $endTime,
+    int $sectionId
+): bool {
+    $key = grade_timetable_conflict_key($day, $subjectName);
+    foreach ($registry[$key] ?? [] as $existing) {
+        if ((int)$existing["section_id"] === $sectionId) {
+            continue;
+        }
+        if (grade_timetable_intervals_overlap(
+            $startTime,
+            $endTime,
+            (string)$existing["start_time"],
+            (string)$existing["end_time"]
+        )) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function grade_timetable_rotate_periods(array $periods, int $offset): array
+{
+    $count = count($periods);
+    if ($count === 0) {
+        return [];
+    }
+    $offset %= $count;
+    $candidate = [];
+    for ($slotIndex = 0; $slotIndex < $count; $slotIndex++) {
+        $subjectIndex = ($slotIndex + $offset) % $count;
+        $candidatePeriod = $periods[$slotIndex];
+        $candidatePeriod["subject_name"] = $periods[$subjectIndex]["subject_name"];
+        $candidatePeriod["display_order"] = $periods[$subjectIndex]["display_order"];
+        $candidate[] = $candidatePeriod;
+    }
+    return $candidate;
+}
+
+function grade_timetable_find_nonconflicting_periods(
+    array $periods,
+    array $registry,
+    string $day,
+    int $sectionId,
+    int $preferredOffset
+): ?array {
+    $count = count($periods);
+    for ($attempt = 0; $attempt < $count; $attempt++) {
+        $candidate = grade_timetable_rotate_periods(
+            $periods,
+            ($preferredOffset + $attempt) % $count
+        );
+        $conflict = false;
+        foreach ($candidate as $period) {
+            if (grade_timetable_assignment_conflicts(
+                $registry,
+                $day,
+                (string)$period["subject_name"],
+                (string)$period["start_time"],
+                (string)$period["end_time"],
+                $sectionId
+            )) {
+                $conflict = true;
+                break;
+            }
+        }
+        if (!$conflict) {
+            return $candidate;
+        }
+    }
+    return null;
+}
+
 function normalize_grade_timetable_config(array $data): array
 {
     $gradeLevel = filter_var($data["grade_level"] ?? null, FILTER_VALIDATE_INT);
@@ -389,6 +513,82 @@ function apply_grade_timetable_to_sections(
     array $days,
     array $periods
 ): void {
+    $registry = [];
+    $existingStmt = $conn->prepare(
+        "SELECT t.section_id, t.day, t.subject_name, t.start_time, t.end_time
+         FROM timetable t
+         INNER JOIN sections s ON s.section_id = t.section_id
+         WHERE s.grade_level = ?
+         ORDER BY t.section_id, t.day, t.start_time"
+    );
+    if (!$existingStmt) {
+        throw new RuntimeException("Could not load existing same-grade timetable conflicts.");
+    }
+    $existingStmt->bind_param("i", $gradeLevel);
+    if (!$existingStmt->execute()) {
+        $existingStmt->close();
+        throw new RuntimeException("Could not load existing same-grade timetable conflicts.");
+    }
+    $existingResult = $existingStmt->get_result();
+    while ($existing = $existingResult->fetch_assoc()) {
+        grade_timetable_register_assignment(
+            $registry,
+            (string)$existing["day"],
+            (string)$existing["subject_name"],
+            (string)$existing["start_time"],
+            (string)$existing["end_time"],
+            (int)$existing["section_id"]
+        );
+    }
+    $existingResult->free();
+    $existingStmt->close();
+
+    $allocations = [];
+    $sectionOrder = array_values($sectionIds);
+    sort($sectionOrder, SORT_NUMERIC);
+    foreach ($sectionOrder as $sectionIndex => $sectionId) {
+        foreach ($days as $dayIndex => $day) {
+            $preferredOffset = $sectionIndex + $dayIndex;
+            $candidate = grade_timetable_find_nonconflicting_periods(
+                $periods,
+                $registry,
+                $day,
+                $sectionId,
+                $preferredOffset
+            );
+            if ($candidate === null) {
+                $sectionNameStmt = $conn->prepare("SELECT section_name FROM sections WHERE section_id = ?");
+                $sectionName = "Section " . $sectionId;
+                if ($sectionNameStmt) {
+                    $sectionNameStmt->bind_param("i", $sectionId);
+                    if ($sectionNameStmt->execute()) {
+                        $sectionNameRow = $sectionNameStmt->get_result()->fetch_assoc();
+                        if (is_array($sectionNameRow)) {
+                            $sectionName = (string)$sectionNameRow["section_name"];
+                        }
+                    }
+                    $sectionNameStmt->close();
+                }
+                throw new DomainException(
+                    "Scheduling conflict: no available time slot for a subject in Grade "
+                    . $gradeLevel . " for " . $sectionName . " on " . $day
+                    . "; no invalid schedule was saved."
+                );
+            }
+            $allocations[$sectionId][$day] = $candidate;
+            foreach ($candidate as $period) {
+                grade_timetable_register_assignment(
+                    $registry,
+                    $day,
+                    (string)$period["subject_name"],
+                    (string)$period["start_time"],
+                    (string)$period["end_time"],
+                    $sectionId
+                );
+            }
+        }
+    }
+
     $insert = $conn->prepare(
         "INSERT INTO timetable (section_id, day, subject_name, start_time, end_time)
          VALUES (?, ?, ?, ?, ?)"
@@ -398,7 +598,7 @@ function apply_grade_timetable_to_sections(
     }
     foreach ($sectionIds as $sectionId) {
         foreach ($days as $day) {
-            foreach ($periods as $period) {
+            foreach ($allocations[$sectionId][$day] as $period) {
                 $subjectName = $period["subject_name"];
                 $startTime = $period["start_time"];
                 $endTime = $period["end_time"];

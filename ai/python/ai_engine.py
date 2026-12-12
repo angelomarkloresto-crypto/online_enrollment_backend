@@ -1,5 +1,6 @@
 import requests
 import json
+import logging
 import sys
 import os
 import random
@@ -9,6 +10,8 @@ from email.utils import parsedate_to_datetime
 os.environ.setdefault("PYTHONUTF8", "1")
 
 from prompt_builder import build_system_prompt
+
+logger = logging.getLogger("hirumi.openai")
 
 
 def emit_json(payload):
@@ -119,6 +122,36 @@ def provider_error_details(data):
     return provider_error if isinstance(provider_error, dict) else {}
 
 
+def sanitize_provider_message(message, user_message):
+    if not isinstance(message, str):
+        return None
+    sanitized = message
+    if user_message:
+        sanitized = sanitized.replace(user_message, "[REDACTED]")
+    if OPENAI_API_KEY:
+        sanitized = sanitized.replace(OPENAI_API_KEY, "[REDACTED]")
+    return sanitized
+
+
+def log_provider_429(response, provider_error, user_message, attempt):
+    request_id = (
+        response.headers.get("x-request-id")
+        or response.headers.get("request-id")
+    )
+    logger.error(json.dumps({
+        "event": "openai_429",
+        "http_status": response.status_code,
+        "error_type": provider_error.get("type"),
+        "error_code": provider_error.get("code"),
+        "error_message": sanitize_provider_message(
+            provider_error.get("message"),
+            user_message,
+        ),
+        "request_id": request_id,
+        "attempt": attempt,
+    }, ensure_ascii=False))
+
+
 def temporary_provider_failure(status_code):
     message = "Hirumi's AI provider is temporarily unavailable. Please try again shortly."
     if status_code == 429:
@@ -189,6 +222,13 @@ def generate_reply(user_message):
                 data = {}
 
             provider_error = provider_error_details(data)
+            if status_code == 429:
+                log_provider_429(
+                    response,
+                    provider_error,
+                    user_message,
+                    attempt,
+                )
             if status_code in (401, 403):
                 return {
                     "success": False,

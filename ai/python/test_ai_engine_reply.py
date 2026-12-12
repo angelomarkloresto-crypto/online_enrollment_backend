@@ -1,4 +1,5 @@
 import unittest
+import json
 from unittest.mock import patch
 
 import ai_engine
@@ -101,6 +102,80 @@ class GenerateReplyTests(unittest.TestCase):
         self.assertEqual({"success": True, "reply": "Recovered."}, result)
         self.assertEqual(2, mock_post.call_count)
         ai_engine.time.sleep.assert_called_once_with(0)
+
+    @patch("ai_engine.logger.error")
+    @patch("ai_engine.requests.post")
+    def test_rate_limit_exceeded_429_logs_sanitized_diagnostics(
+        self,
+        mock_post,
+        mock_log,
+    ):
+        mock_post.return_value = provider_response(
+            429,
+            {
+                "error": {
+                    "message": "Requests are temporarily rate limited.",
+                    "type": "requests",
+                    "code": "rate_limit_exceeded",
+                },
+            },
+            {"x-request-id": "req_rate_limit_123"},
+        )
+
+        result = ai_engine.generate_reply("student private message")
+
+        self.assertEqual(429, result["code"])
+        log_entry = json.loads(mock_log.call_args.args[0])
+        self.assertEqual("openai_429", log_entry["event"])
+        self.assertEqual(429, log_entry["http_status"])
+        self.assertEqual("requests", log_entry["error_type"])
+        self.assertEqual("rate_limit_exceeded", log_entry["error_code"])
+        self.assertEqual(
+            "Requests are temporarily rate limited.",
+            log_entry["error_message"],
+        )
+        self.assertEqual("req_rate_limit_123", log_entry["request_id"])
+        self.assertEqual(3, log_entry["attempt"])
+
+    @patch("ai_engine.logger.error")
+    @patch("ai_engine.requests.post")
+    def test_insufficient_quota_429_logs_sanitized_diagnostics(
+        self,
+        mock_post,
+        mock_log,
+    ):
+        mock_post.return_value = provider_response(
+            429,
+            {
+                "error": {
+                    "message": (
+                        "Quota exceeded for student private message "
+                        "with key test-openai-key."
+                    ),
+                    "type": "insufficient_quota",
+                    "code": "insufficient_quota",
+                },
+            },
+            {"request-id": "req_quota_456"},
+        )
+
+        result = ai_engine.generate_reply("student private message")
+
+        self.assertEqual(429, result["code"])
+        self.assertEqual(1, mock_post.call_count)
+        log_entry = json.loads(mock_log.call_args.args[0])
+        self.assertEqual(429, log_entry["http_status"])
+        self.assertEqual("insufficient_quota", log_entry["error_type"])
+        self.assertEqual("insufficient_quota", log_entry["error_code"])
+        self.assertEqual(
+            "Quota exceeded for [REDACTED] with key [REDACTED].",
+            log_entry["error_message"],
+        )
+        self.assertEqual("req_quota_456", log_entry["request_id"])
+        self.assertEqual(1, log_entry["attempt"])
+        serialized = json.dumps(log_entry)
+        self.assertNotIn("test-openai-key", serialized)
+        self.assertNotIn("student private message", serialized)
 
     @patch("ai_engine.requests.post")
     def test_provider_429_is_bounded_and_returns_friendly_failure(self, mock_post):

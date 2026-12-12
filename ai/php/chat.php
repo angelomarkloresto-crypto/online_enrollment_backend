@@ -142,6 +142,9 @@ try {
         } elseif ($httpStatus === 413) {
             $responseStatus = 413;
             $safeMessage = "The request is too large for Hirumi's AI service.";
+        } elseif ($httpStatus === 401 || $httpStatus === 403) {
+            $responseStatus = 503;
+            $safeMessage = "Hirumi's AI service authentication is temporarily unavailable.";
         } elseif ($httpStatus === 429) {
             $responseStatus = 429;
             $safeMessage = "Hirumi's AI service is temporarily rate-limited. Please try again shortly.";

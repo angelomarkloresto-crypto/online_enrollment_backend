@@ -2,6 +2,9 @@ import requests
 import json
 import sys
 import os
+import random
+import time
+from email.utils import parsedate_to_datetime
 
 os.environ.setdefault("PYTHONUTF8", "1")
 
@@ -41,10 +44,18 @@ def load_local_env():
 
 load_local_env()
 
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 
-URL = "https://openrouter.ai/api/v1/chat/completions"
+URL = "https://api.openai.com/v1/chat/completions"
+MAX_ATTEMPTS = 3
+REQUEST_TIMEOUT_SECONDS = 20
+MAX_RETRY_DELAY_SECONDS = 8
+TRANSIENT_STATUS_CODES = {429, 500, 502, 503}
+NON_RETRYABLE_429_CODES = {
+    "billing_hard_limit_reached",
+    "insufficient_quota",
+}
 
 # ===========================
 # LOAD SYSTEM PROMPT
@@ -57,14 +68,76 @@ except Exception:
     with open(prompt_file, "r", encoding="utf-8") as f:
         system_prompt = f.read()
 
+def parse_retry_after(response):
+    if response is None:
+        return None
+    retry_after = response.headers.get("Retry-After")
+    if not retry_after:
+        return None
+    try:
+        return min(MAX_RETRY_DELAY_SECONDS, max(0.0, float(retry_after)))
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(retry_after)
+            if retry_at is None:
+                return None
+            return min(
+                MAX_RETRY_DELAY_SECONDS,
+                max(0.0, retry_at.timestamp() - time.time()),
+            )
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def is_retryable_provider_error(status_code, provider_error):
+    if status_code not in TRANSIENT_STATUS_CODES:
+        return False
+    if status_code != 429:
+        return True
+    error_code = provider_error.get("code")
+    error_type = provider_error.get("type")
+    return (
+        error_code not in NON_RETRYABLE_429_CODES
+        and error_type not in NON_RETRYABLE_429_CODES
+    )
+
+
+def retry_delay(attempt, response):
+    retry_after = parse_retry_after(response)
+    if retry_after is not None:
+        return retry_after
+    return min(
+        MAX_RETRY_DELAY_SECONDS,
+        (2 ** (attempt - 1)) + random.uniform(0, 0.25),
+    )
+
+
+def provider_error_details(data):
+    if not isinstance(data, dict):
+        return {}
+    provider_error = data.get("error", {})
+    return provider_error if isinstance(provider_error, dict) else {}
+
+
+def temporary_provider_failure(status_code):
+    message = "Hirumi's AI provider is temporarily unavailable. Please try again shortly."
+    if status_code == 429:
+        message = "Hirumi's AI provider is temporarily rate-limited. Please try again shortly."
+    return {
+        "success": False,
+        "message": message,
+        "code": status_code,
+    }
+
+
 def generate_reply(user_message):
     if not user_message:
         return {"success": False, "message": "No message received."}
 
-    if not OPENROUTER_API_KEY:
+    if not OPENAI_API_KEY:
         return {
             "success": False,
-            "message": "Hirumi is not configured. Set OPENROUTER_API_KEY on the server."
+            "message": "Hirumi is not configured. Set OPENAI_API_KEY on the server."
         }
 
     payload = {
@@ -77,84 +150,85 @@ def generate_reply(user_message):
         "max_tokens": 600
     }
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Authorization": f"Bearer {OPENAI_API_KEY}",
         "Content-Type": "application/json"
     }
 
-    try:
-        response = requests.post(URL, headers=headers, json=payload, timeout=60)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = requests.post(
+                URL,
+                headers=headers,
+                json=payload,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except requests.Timeout:
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(retry_delay(attempt, response=None))
+                continue
+            return {
+                "success": False,
+                "message": "Hirumi's AI provider is temporarily unavailable. Please try again shortly.",
+                "code": 502,
+            }
+        except requests.RequestException:
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(retry_delay(attempt, response=None))
+                continue
+            return {
+                "success": False,
+                "message": "Hirumi could not reach the AI provider.",
+                "code": 502,
+            }
+
         status_code = response.status_code
         if status_code < 200 or status_code >= 300:
             try:
                 data = response.json()
-            except requests.exceptions.JSONDecodeError:
+            except (requests.exceptions.JSONDecodeError, ValueError):
                 data = {}
 
-            provider_error = data.get("error", {}) if isinstance(data, dict) else {}
-            if not isinstance(provider_error, dict):
-                provider_error = {}
-            metadata = provider_error.get("metadata", {})
-            provider_message = metadata.get("raw", "") if isinstance(metadata, dict) else ""
-            if status_code == 429 or provider_error.get("code") == 429:
+            provider_error = provider_error_details(data)
+            if status_code in (401, 403):
                 return {
                     "success": False,
-                    "code": 429,
-                    "message": "Hirumi's AI provider is temporarily rate-limited. Please try again shortly.",
-                    "detail": provider_message
+                    "message": "Hirumi's AI provider authentication failed. Please contact support.",
+                    "code": status_code,
                 }
+
+            if (
+                is_retryable_provider_error(status_code, provider_error)
+                and attempt < MAX_ATTEMPTS
+            ):
+                time.sleep(retry_delay(attempt, response))
+                continue
+
+            if status_code == 429:
+                return temporary_provider_failure(status_code)
+            if status_code in (500, 502, 503):
+                return temporary_provider_failure(status_code)
             return {
                 "success": False,
-                "message": provider_error.get("message", "The AI provider returned an error."),
-                "code": status_code if status_code >= 400 else 502
+                "message": "The AI provider returned an error.",
+                "code": status_code if status_code >= 400 else 502,
             }
 
         try:
             data = response.json()
-        except requests.exceptions.JSONDecodeError:
+            reply = data["choices"][0]["message"]["content"]
+            if not isinstance(reply, str) or not reply.strip():
+                raise ValueError
+        except (requests.exceptions.JSONDecodeError, ValueError, KeyError,
+                IndexError, TypeError):
             return {
                 "success": False,
                 "message": "The AI provider returned an invalid response.",
-                "code": 502
+                "code": 502,
             }
-
-        if not isinstance(data, dict) or "choices" not in data:
-            provider_error = data.get("error", {}) if isinstance(data, dict) else {}
-            if not isinstance(provider_error, dict):
-                provider_error = {}
-            metadata = provider_error.get("metadata", {})
-            provider_message = metadata.get("raw", "") if isinstance(metadata, dict) else ""
-            if provider_error.get("code") == 429:
-                return {
-                    "success": False,
-                    "code": 429,
-                    "message": "Hirumi's AI provider is temporarily rate-limited. Please try again shortly.",
-                    "detail": provider_message
-                }
-            return {
-                "success": False,
-                "message": provider_error.get("message", "The AI provider returned an error."),
-                "code": 502
-            }
-
-        reply = data["choices"][0]["message"]["content"]
-        if not isinstance(reply, str) or not reply.strip():
-            raise ValueError("The AI provider returned an invalid response.")
 
         return {
             "success": True,
-            "reply": reply
-        }
-    except requests.RequestException:
-        return {
-            "success": False,
-            "message": "Hirumi could not reach the AI provider.",
-            "code": 502
-        }
-    except (KeyError, IndexError, TypeError, ValueError):
-        return {
-            "success": False,
-            "message": "The AI provider returned an invalid response.",
-            "code": 502
+            "reply": reply,
         }
 
 

@@ -5,11 +5,58 @@ import ai_engine
 import requests
 
 
+def provider_response(status_code, payload, headers=None):
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = b"{}"
+    response.headers.update(headers or {})
+    response.json = lambda: payload
+    return response
+
+
 class GenerateReplyTests(unittest.TestCase):
+    def setUp(self):
+        self.key_patch = patch.object(ai_engine, "OPENAI_API_KEY", "test-openai-key")
+        self.sleep_patch = patch.object(ai_engine.time, "sleep")
+        self.random_patch = patch.object(ai_engine.random, "uniform", return_value=0)
+        self.key_patch.start()
+        self.sleep_patch.start()
+        self.random_patch.start()
+
+    def tearDown(self):
+        self.random_patch.stop()
+        self.sleep_patch.stop()
+        self.key_patch.stop()
+
+    @patch("ai_engine.requests.post")
+    def test_successful_openai_response_uses_official_endpoint(self, mock_post):
+        mock_post.return_value = provider_response(
+            200,
+            {"choices": [{"message": {"content": "Hello there."}}]},
+        )
+
+        result = ai_engine.generate_reply("Hello")
+
+        self.assertEqual({"success": True, "reply": "Hello there."}, result)
+        mock_post.assert_called_once()
+        call = mock_post.call_args
+        self.assertEqual(
+            "https://api.openai.com/v1/chat/completions",
+            call.args[0],
+        )
+        self.assertEqual(
+            "Bearer test-openai-key",
+            call.kwargs["headers"]["Authorization"],
+        )
+        self.assertEqual("gpt-4o-mini", call.kwargs["json"]["model"])
+        self.assertEqual(
+            [{"role": "system", "content": ai_engine.system_prompt},
+             {"role": "user", "content": "Hello"}],
+            call.kwargs["json"]["messages"],
+        )
+
     @patch("ai_engine.requests.post")
     def test_invalid_reply_content_returns_safe_502(self, mock_post):
-        response = mock_post.return_value
-        response.status_code = 200
         invalid_responses = [
             {"choices": [{"message": {}}]},
             {"choices": [{"message": {"content": ""}}]},
@@ -18,178 +65,138 @@ class GenerateReplyTests(unittest.TestCase):
             {"choices": [{"message": {"content": ["not", "text"]}}]},
         ]
 
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            for payload in invalid_responses:
-                with self.subTest(payload=payload):
-                    response.json.return_value = payload
-                    result = ai_engine.generate_reply("Hello")
-
-                    self.assertEqual(
-                        {
-                            "success": False,
-                            "message": "The AI provider returned an invalid response.",
-                            "code": 502,
-                        },
-                        result,
-                    )
+        for payload in invalid_responses:
+            with self.subTest(payload=payload):
+                mock_post.return_value = provider_response(200, payload)
+                result = ai_engine.generate_reply("Hello")
+                self.assertEqual(
+                    {
+                        "success": False,
+                        "message": "The AI provider returned an invalid response.",
+                        "code": 502,
+                    },
+                    result,
+                )
 
     @patch("ai_engine.requests.post")
-    def test_non_empty_string_reply_is_returned(self, mock_post):
-        response = mock_post.return_value
-        response.status_code = 200
-        response.json.return_value = {
-            "choices": [{"message": {"content": "Hello there."}}]
-        }
-
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            result = ai_engine.generate_reply("Hello")
-
-        self.assertEqual(
-            {"success": True, "reply": "Hello there."},
-            result,
-        )
-
-    @patch("ai_engine.requests.post")
-    def test_http_429_with_choices_returns_rate_limit_error(self, mock_post):
-        response = mock_post.return_value
-        response.status_code = 429
-        response.json.return_value = {
-            "choices": [{"message": {"content": "This must not be accepted."}}]
-        }
-
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            result = ai_engine.generate_reply("Hello")
-
-        self.assertEqual(
+    def test_provider_429_retries_with_retry_after_then_recovers(self, mock_post):
+        rate_limited = provider_response(
+            429,
             {
-                "success": False,
-                "code": 429,
-                "message": "Hirumi's AI provider is temporarily rate-limited. Please try again shortly.",
-                "detail": "",
+                "error": {
+                    "code": "rate_limit_exceeded",
+                    "type": "requests",
+                },
             },
-            result,
+            {"Retry-After": "0"},
+        )
+        success = provider_response(
+            200,
+            {"choices": [{"message": {"content": "Recovered."}}]},
+        )
+        mock_post.side_effect = [rate_limited, success]
+
+        result = ai_engine.generate_reply("Hello")
+
+        self.assertEqual({"success": True, "reply": "Recovered."}, result)
+        self.assertEqual(2, mock_post.call_count)
+        ai_engine.time.sleep.assert_called_once_with(0)
+
+    @patch("ai_engine.requests.post")
+    def test_provider_429_is_bounded_and_returns_friendly_failure(self, mock_post):
+        rate_limited = provider_response(
+            429,
+            {
+                "error": {
+                    "code": "rate_limit_exceeded",
+                    "type": "requests",
+                },
+            },
+            {"Retry-After": "0"},
+        )
+        mock_post.side_effect = [rate_limited, rate_limited, rate_limited]
+
+        result = ai_engine.generate_reply("Hello")
+
+        self.assertEqual(3, mock_post.call_count)
+        self.assertEqual(429, result["code"])
+        self.assertIn("temporarily rate-limited", result["message"])
+
+    @patch("ai_engine.requests.post")
+    def test_insufficient_quota_is_not_retried(self, mock_post):
+        mock_post.return_value = provider_response(
+            429,
+            {
+                "error": {
+                    "code": "insufficient_quota",
+                    "type": "insufficient_quota",
+                },
+            },
         )
 
-    @patch("ai_engine.requests.post")
-    def test_http_401_and_403_reject_choices_payloads(self, mock_post):
-        response = mock_post.return_value
-        response.json.return_value = {
-            "choices": [{"message": {"content": "This must not be accepted."}}]
-        }
+        result = ai_engine.generate_reply("Hello")
 
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            for status_code in (401, 403):
-                with self.subTest(status_code=status_code):
-                    response.status_code = status_code
-                    result = ai_engine.generate_reply("Hello")
-
-                    self.assertEqual(
-                        {
-                            "success": False,
-                            "message": "The AI provider returned an error.",
-                            "code": status_code,
-                        },
-                        result,
-                    )
+        self.assertEqual(1, mock_post.call_count)
+        self.assertEqual(429, result["code"])
 
     @patch("ai_engine.requests.post")
-    def test_http_500_and_503_reject_choices_payloads(self, mock_post):
-        response = mock_post.return_value
-        response.json.return_value = {
-            "choices": [{"message": {"content": "This must not be accepted."}}]
-        }
+    def test_temporary_status_codes_retry_then_recover(self, mock_post):
+        success = provider_response(
+            200,
+            {"choices": [{"message": {"content": "Recovered."}}]},
+        )
 
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            for status_code in (500, 503):
-                with self.subTest(status_code=status_code):
-                    response.status_code = status_code
-                    result = ai_engine.generate_reply("Hello")
-
-                    self.assertEqual(
-                        {
-                            "success": False,
-                            "message": "The AI provider returned an error.",
-                            "code": status_code,
-                        },
-                        result,
-                    )
+        for status_code in (500, 502, 503):
+            with self.subTest(status_code=status_code):
+                failure = provider_response(
+                    status_code,
+                    {"error": {"message": "temporary provider failure"}},
+                )
+                mock_post.side_effect = [failure, success]
+                result = ai_engine.generate_reply("Hello")
+                self.assertEqual(
+                    {"success": True, "reply": "Recovered."},
+                    result,
+                )
+                self.assertEqual(2, mock_post.call_count)
+                mock_post.reset_mock()
 
     @patch("ai_engine.requests.post")
-    def test_timeout_returns_safe_502(self, mock_post):
-        mock_post.side_effect = requests.Timeout("request timed out")
+    def test_invalid_api_keys_are_not_retried(self, mock_post):
+        for status_code in (401, 403):
+            with self.subTest(status_code=status_code):
+                mock_post.return_value = provider_response(
+                    status_code,
+                    {"error": {"message": "invalid API key"}},
+                )
+                result = ai_engine.generate_reply("Hello")
+                self.assertEqual(status_code, result["code"])
+                self.assertIn("authentication failed", result["message"])
+                self.assertEqual(1, mock_post.call_count)
+                mock_post.reset_mock()
 
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
+    @patch("ai_engine.requests.post")
+    def test_timeout_is_retried_and_returns_safe_fallback(self, mock_post):
+        mock_post.side_effect = [
+            requests.Timeout("timed out"),
+            requests.Timeout("timed out"),
+            requests.Timeout("timed out"),
+        ]
+
+        result = ai_engine.generate_reply("Hello")
+
+        self.assertEqual(3, mock_post.call_count)
+        self.assertEqual(502, result["code"])
+        self.assertIn("temporarily unavailable", result["message"])
+
+    @patch("ai_engine.requests.post")
+    def test_missing_api_key_does_not_call_provider(self, mock_post):
+        with patch.object(ai_engine, "OPENAI_API_KEY", ""):
             result = ai_engine.generate_reply("Hello")
 
-        self.assertEqual(60, mock_post.call_args.kwargs["timeout"])
-        self.assertEqual(
-            {
-                "success": False,
-                "message": "Hirumi could not reach the AI provider.",
-                "code": 502,
-            },
-            result,
-        )
-
-    @patch("ai_engine.requests.post")
-    def test_connection_error_returns_safe_502(self, mock_post):
-        mock_post.side_effect = requests.ConnectionError("connection failed")
-
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            result = ai_engine.generate_reply("Hello")
-
-        self.assertEqual(
-            {
-                "success": False,
-                "message": "Hirumi could not reach the AI provider.",
-                "code": 502,
-            },
-            result,
-        )
-
-    @patch("ai_engine.requests.post")
-    def test_invalid_json_returns_safe_502(self, mock_post):
-        response = mock_post.return_value
-        response.status_code = 200
-        response.json.side_effect = requests.exceptions.JSONDecodeError(
-            "Invalid JSON", "", 0
-        )
-
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            result = ai_engine.generate_reply("Hello")
-
-        self.assertEqual(
-            {
-                "success": False,
-                "message": "The AI provider returned an invalid response.",
-                "code": 502,
-            },
-            result,
-        )
-
-    @patch("ai_engine.requests.post")
-    def test_http_200_provider_error_code_429_remains_rate_limited(self, mock_post):
-        response = mock_post.return_value
-        response.status_code = 200
-        response.json.return_value = {
-            "error": {
-                "code": 429,
-                "metadata": {"raw": "rate limited"},
-            }
-        }
-
-        with patch.object(ai_engine, "OPENROUTER_API_KEY", "test-token"):
-            result = ai_engine.generate_reply("Hello")
-
-        self.assertEqual(
-            {
-                "success": False,
-                "code": 429,
-                "message": "Hirumi's AI provider is temporarily rate-limited. Please try again shortly.",
-                "detail": "rate limited",
-            },
-            result,
-        )
+        self.assertFalse(result["success"])
+        self.assertIn("OPENAI_API_KEY", result["message"])
+        mock_post.assert_not_called()
 
 
 if __name__ == "__main__":

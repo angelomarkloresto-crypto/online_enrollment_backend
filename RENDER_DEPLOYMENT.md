@@ -172,7 +172,8 @@ registration restriction.
 Create a separate Render **Web Service** using the repository root as its
 build context and `ai/python/Dockerfile` as its Dockerfile. Configure
 `/healthz` as its health-check path. Set `PYTHON_AI_API_TOKEN` and
-`OPENROUTER_API_KEY` on the Python service. Set the same
+`OPENAI_API_KEY` on the Python service. Optionally set `OPENAI_MODEL`
+(defaults to `gpt-4o-mini`). Set the same
 `PYTHON_AI_API_TOKEN` only on the PHP service and set
 `PYTHON_AI_API_URL` there to the Python service's HTTPS `/chat` URL. The PHP
 route forwards authenticated staff/admin identities from server sessions;

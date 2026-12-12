@@ -18,4 +18,4 @@ define("AI_VERSION", "1.0");
 
 // Shared with chat.php's message length guard, so both files agree on
 // the limit instead of chat.php hardcoding its own copy of this number.
-define("MAX_MESSAGE_LENGTH", 8000);
+define("MAX_MESSAGE_LENGTH", 2000);

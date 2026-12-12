@@ -3,11 +3,11 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from ai_engine import OPENAI_API_KEY, generate_reply
+from ai_engine import OPENROUTER_API_KEY, generate_reply
 
 
 MAX_BODY_BYTES = 65536
-MAX_MESSAGE_LENGTH = 8000
+MAX_MESSAGE_LENGTH = 2000
 API_TOKEN = os.getenv("PYTHON_AI_API_TOKEN", "").strip()
 
 
@@ -75,8 +75,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not API_TOKEN:
         raise RuntimeError("PYTHON_AI_API_TOKEN must be configured.")
-    if not OPENAI_API_KEY:
-        raise RuntimeError("OPENAI_API_KEY must be configured.")
+    if not OPENROUTER_API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY must be configured.")
 
     port = int(os.getenv("PORT", "10000"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)

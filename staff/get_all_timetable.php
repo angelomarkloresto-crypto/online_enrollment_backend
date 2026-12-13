@@ -36,7 +36,13 @@ s.section_name,
 
 MAX(st.strand_name) AS strand_name,
 
-COUNT(t.timetable_id) AS total_schedule
+COUNT(t.timetable_id) AS total_schedule,
+
+(SELECT ts.setting_id
+ FROM timetable_settings ts
+ WHERE ts.grade_level = s.grade_level OR ts.section_id = s.section_id
+ ORDER BY ts.grade_level IS NULL ASC
+ LIMIT 1) AS setting_id
 
 FROM sections s
 
@@ -75,6 +81,10 @@ while ($row = $result->fetch_assoc()) {
         "strand_name" => $row['strand_name'],
 
         "total_schedule" => $row['total_schedule'],
+
+        "setting_id" => $row['setting_id'] === null
+            ? null
+            : (int)$row['setting_id'],
 
         "generated" => ($row['total_schedule'] > 0)
 

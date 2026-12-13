@@ -86,9 +86,13 @@ if ($commonTimetable !== null) {
         $commonConfig = normalize_grade_timetable_config($commonTimetable);
         $commonSubjects = normalize_grade_timetable_subjects(
             $commonSubjectsRaw,
-            $commonConfig["total_subjects"]
+            $commonConfig["total_subjects"],
+            $gradeLevel
         );
         $commonPeriods = generate_grade_timetable_periods($commonConfig, $commonSubjects);
+        if (grade_timetable_periods_are_day_specific($commonPeriods)) {
+            validate_grade_timetable_periods($commonPeriods, $commonConfig);
+        }
     } catch (InvalidArgumentException $exception) {
         section_creation_error(400, $exception->getMessage(), $conn);
     }
@@ -244,15 +248,15 @@ try {
     if ($commonSetting !== null && $commonSetting["generated"] === "Yes") {
         $settingId = (int)$commonSetting["setting_id"];
         $stage = "grade_timetable_apply";
-        if (!apply_grade_timetable_to_new_sections(
+        $appliedPeriods = apply_grade_timetable_to_new_sections(
             $conn,
             $gradeLevel,
             $createdSectionIds,
             $settingId
-        )) {
+        );
+        if ($appliedPeriods === false) {
             throw new DomainException("The saved grade-level timetable has an incomplete subject list.");
         }
-        $appliedPeriods = load_grade_timetable_periods($conn, $settingId);
     } elseif ($commonSetting !== null && $commonConfig !== null) {
         throw new DomainException("The saved grade-level timetable is incomplete; no sections were created.");
     } elseif ($commonConfig !== null) {

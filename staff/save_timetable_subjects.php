@@ -81,7 +81,8 @@ try {
 
     $normalizedSubjects = normalize_grade_timetable_subjects(
         $subjects,
-        (int)$setting["total_subjects"]
+        (int)$setting["total_subjects"],
+        (int)$setting["grade_level"]
     );
     insert_grade_timetable_subjects($conn, $settingId, $normalizedSubjects);
     if (!$conn->commit()) {

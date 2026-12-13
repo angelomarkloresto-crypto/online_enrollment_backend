@@ -1,5 +1,11 @@
 <?php
 
+const GRADE_TIMETABLE_CURRICULUM_LEGACY_SHS = "legacy_shs";
+const GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS = "strengthened_shs";
+const GRADE_TIMETABLE_SUBJECT_CORE = "core";
+const GRADE_TIMETABLE_SUBJECT_ACADEMIC_ELECTIVE = "academic_elective";
+const GRADE_TIMETABLE_SUBJECT_TECH_PRO = "tech_pro";
+
 function grade_timetable_time(?string $value, string $field): ?string
 {
     if ($value === null || trim($value) === "") {
@@ -22,6 +28,45 @@ function grade_timetable_minutes(string $time): int
     return $hours * 60 + $minutes;
 }
 
+function grade_timetable_selected_days(array $config): array
+{
+    $selectedDays = $config["selected_days"] ?? [];
+    if (is_string($selectedDays)) {
+        $selectedDays = explode(",", $selectedDays);
+    }
+    if (!is_array($selectedDays)) {
+        throw new InvalidArgumentException("selected_days must be an array or comma-separated list.");
+    }
+    $allowedDays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    $days = [];
+    foreach ($selectedDays as $day) {
+        $day = trim((string)$day);
+        if (!in_array($day, $allowedDays, true)) {
+            throw new InvalidArgumentException("selected_days must contain Monday through Saturday.");
+        }
+        $days[$day] = true;
+    }
+    return array_values(array_filter(
+        $allowedDays,
+        static function ($day) use ($days): bool {
+            return isset($days[$day]);
+        }
+    ));
+}
+
+function grade_timetable_term_weeks(array $config): ?float
+{
+    $termWeeks = $config["term_weeks"] ?? null;
+    if ($termWeeks === null || $termWeeks === "") {
+        return null;
+    }
+    $termWeeks = filter_var($termWeeks, FILTER_VALIDATE_FLOAT);
+    if ($termWeeks === false || $termWeeks <= 0 || $termWeeks > 52) {
+        throw new InvalidArgumentException("term_weeks must be a positive number no greater than 52.");
+    }
+    return (float)$termWeeks;
+}
+
 function grade_timetable_available_minutes(array $config): int
 {
     $available = grade_timetable_minutes($config["class_end"])
@@ -30,6 +75,7 @@ function grade_timetable_available_minutes(array $config): int
         $available -= grade_timetable_minutes($break["end_time"])
             - grade_timetable_minutes($break["start_time"]);
     }
+
     return $available;
 }
 
@@ -176,6 +222,7 @@ function normalize_grade_timetable_config(array $data): array
         "school_end_time"
     );
     $totalSubjects = filter_var($data["total_subjects"] ?? null, FILTER_VALIDATE_INT);
+    $termWeeks = grade_timetable_term_weeks($data);
 
     if (!$gradeLevel || $gradeLevel < 1 || !in_array($scheduleType, $scheduleTypes, true)
         || $classStart === null || $classEnd === null || $classStart >= $classEnd
@@ -243,6 +290,7 @@ function normalize_grade_timetable_config(array $data): array
         "class_start" => $classStart,
         "class_end" => $classEnd,
         "total_subjects" => (int)$totalSubjects,
+        "term_weeks" => $termWeeks,
         "selected_days" => implode(",", array_values(array_filter(
             $allowedDays,
             static function ($day) use ($days) {
@@ -253,7 +301,11 @@ function normalize_grade_timetable_config(array $data): array
     ];
 }
 
-function normalize_grade_timetable_subjects(array $subjects, int $totalSubjects): array
+function normalize_grade_timetable_subjects(
+    array $subjects,
+    int $totalSubjects,
+    ?int $gradeLevel = null
+): array
 {
     if ($totalSubjects < 1 || count($subjects) !== $totalSubjects) {
         throw new InvalidArgumentException("The subject count must match total_subjects.");
@@ -266,9 +318,23 @@ function normalize_grade_timetable_subjects(array $subjects, int $totalSubjects)
         if (is_array($subject)) {
             $name = trim((string)($subject["subject_name"] ?? ""));
             $order = filter_var($subject["display_order"] ?? ($index + 1), FILTER_VALIDATE_INT);
+            $curriculumType = trim((string)($subject["curriculum_type"] ?? ""));
+            $subjectType = trim((string)($subject["subject_type"] ?? ""));
+            $durationMinutes = filter_var(
+                $subject["duration_minutes"] ?? null,
+                FILTER_VALIDATE_INT
+            );
+            $requiredHours = filter_var(
+                $subject["required_hours"] ?? null,
+                FILTER_VALIDATE_FLOAT
+            );
         } else {
             $name = trim((string)$subject);
             $order = $index + 1;
+            $curriculumType = "";
+            $subjectType = "";
+            $durationMinutes = null;
+            $requiredHours = null;
         }
 
         if ($name === "" || strlen($name) > 255) {
@@ -283,7 +349,60 @@ function normalize_grade_timetable_subjects(array $subjects, int $totalSubjects)
         }
         $names[$nameKey] = true;
         $orders[$order] = true;
-        $normalized[] = ["subject_name" => $name, "display_order" => (int)$order];
+        $normalizedSubject = [
+            "subject_name" => $name,
+            "display_order" => (int)$order,
+            "curriculum_type" => $curriculumType === "" ? null : $curriculumType,
+            "subject_type" => $subjectType === "" ? null : $subjectType,
+            "duration_minutes" => $durationMinutes === false ? null : $durationMinutes,
+            "required_hours" => $requiredHours === false ? null : (float)$requiredHours
+        ];
+
+        if ($normalizedSubject["curriculum_type"] !== null
+            && !in_array($normalizedSubject["curriculum_type"], [
+                GRADE_TIMETABLE_CURRICULUM_LEGACY_SHS,
+                GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS
+            ], true)) {
+            throw new InvalidArgumentException("curriculum_type must be legacy_shs or strengthened_shs.");
+        }
+        if ($normalizedSubject["curriculum_type"] === GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS) {
+            if ($gradeLevel === null || $gradeLevel < 11 || $gradeLevel > 12) {
+                throw new InvalidArgumentException(
+                    "Strengthened SHS subject requirements are supported only for Grade 11 or Grade 12."
+                );
+            }
+            if (!in_array($normalizedSubject["subject_type"], [
+                GRADE_TIMETABLE_SUBJECT_CORE,
+                GRADE_TIMETABLE_SUBJECT_ACADEMIC_ELECTIVE,
+                GRADE_TIMETABLE_SUBJECT_TECH_PRO
+            ], true)) {
+                throw new InvalidArgumentException(
+                    "A strengthened SHS subject requires a valid subject_type."
+                );
+            }
+            if ($normalizedSubject["duration_minutes"] === null
+                || $normalizedSubject["duration_minutes"] < 15
+                || $normalizedSubject["duration_minutes"] > 240) {
+                throw new InvalidArgumentException(
+                    "A strengthened SHS subject duration must be from 15 to 240 minutes."
+                );
+            }
+            if ($normalizedSubject["subject_type"] === GRADE_TIMETABLE_SUBJECT_ACADEMIC_ELECTIVE
+                && !in_array($normalizedSubject["required_hours"], [80.0, 160.0], true)) {
+                throw new InvalidArgumentException(
+                    "Academic electives require either 80 or 160 instructional hours."
+                );
+            }
+            if ($normalizedSubject["subject_type"] === GRADE_TIMETABLE_SUBJECT_CORE) {
+                $normalizedSubject["required_hours"] = 160.0;
+            } elseif ($normalizedSubject["subject_type"] === GRADE_TIMETABLE_SUBJECT_TECH_PRO) {
+                $normalizedSubject["required_hours"] = 320.0;
+            }
+        } elseif ($normalizedSubject["curriculum_type"] === GRADE_TIMETABLE_CURRICULUM_LEGACY_SHS
+            && ($gradeLevel === null || $gradeLevel < 11 || $gradeLevel > 12)) {
+            throw new InvalidArgumentException("legacy_shs is supported only for Grade 11 or Grade 12.");
+        }
+        $normalized[] = $normalizedSubject;
     }
 
     usort($normalized, static function ($left, $right) {
@@ -292,8 +411,206 @@ function normalize_grade_timetable_subjects(array $subjects, int $totalSubjects)
     return $normalized;
 }
 
+function grade_timetable_subject_requirement(
+    array $subject,
+    int $gradeLevel,
+    float $termWeeks
+): ?array {
+    if (($subject["curriculum_type"] ?? null)
+        !== GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS) {
+        return null;
+    }
+    $subjectType = (string)($subject["subject_type"] ?? "");
+    $termCount = 1;
+    if ($subjectType === GRADE_TIMETABLE_SUBJECT_CORE) {
+        $termCount = 3;
+    } elseif ($subjectType === GRADE_TIMETABLE_SUBJECT_TECH_PRO) {
+        $termCount = $gradeLevel === 11 ? 3 : 1;
+    } elseif ($subjectType !== GRADE_TIMETABLE_SUBJECT_ACADEMIC_ELECTIVE) {
+        throw new InvalidArgumentException("A strengthened SHS subject has an invalid subject_type.");
+    }
+
+    $requiredHours = (float)($subject["required_hours"] ?? 0);
+    if ($requiredHours <= 0) {
+        throw new InvalidArgumentException("A strengthened SHS subject requires valid instructional hours.");
+    }
+    $weeklyMinutes = (int)round($requiredHours * 60 / $termCount / $termWeeks);
+    if ($weeklyMinutes < 1) {
+        throw new InvalidArgumentException("The configured term_weeks value creates no instructional time.");
+    }
+    return [
+        "required_hours" => $requiredHours,
+        "term_count" => $termCount,
+        "weekly_minutes" => $weeklyMinutes,
+        "duration_minutes" => (int)$subject["duration_minutes"]
+    ];
+}
+
+function grade_timetable_instruction_segments(array $config): array
+{
+    $classStart = grade_timetable_minutes($config["class_start"]);
+    $classEnd = grade_timetable_minutes($config["class_end"]);
+    $breakIntervals = [];
+    foreach ($config["breaks"] as $break) {
+        $breakIntervals[] = [
+            "start" => grade_timetable_minutes($break["start_time"]),
+            "end" => grade_timetable_minutes($break["end_time"])
+        ];
+    }
+    usort($breakIntervals, static function ($left, $right): int {
+        return $left["start"] <=> $right["start"];
+    });
+
+    $segments = [];
+    $cursor = $classStart;
+    foreach ($breakIntervals as $break) {
+        if ($cursor < $break["start"]) {
+            $segments[] = ["start" => $cursor, "end" => $break["start"]];
+        }
+        $cursor = $break["end"];
+    }
+    if ($cursor < $classEnd) {
+        $segments[] = ["start" => $cursor, "end" => $classEnd];
+    }
+    return $segments;
+}
+
+function grade_timetable_subject_occurrences(
+    array $subject,
+    int $weeklyMinutes
+): array {
+    $minimumDuration = (int)$subject["duration_minutes"];
+    $periodCount = intdiv($weeklyMinutes, $minimumDuration);
+    if ($periodCount < 1) {
+        throw new InvalidArgumentException(
+            "The required instructional minutes cannot form a period at least "
+            . $minimumDuration . " minutes long."
+        );
+    }
+
+    $baseDuration = intdiv($weeklyMinutes, $periodCount);
+    $extraMinutes = $weeklyMinutes % $periodCount;
+    $occurrences = [];
+    for ($index = 0; $index < $periodCount; $index++) {
+        $occurrences[] = $baseDuration + ($index < $extraMinutes ? 1 : 0);
+    }
+    return $occurrences;
+}
+
+function generate_strengthened_shs_timetable_periods(
+    array $config,
+    array $subjects
+): array {
+    $gradeLevel = (int)$config["grade_level"];
+    $termWeeks = grade_timetable_term_weeks($config);
+    if ($termWeeks === null) {
+        throw new InvalidArgumentException(
+            "Strengthened SHS schedules require an explicit term_weeks value."
+        );
+    }
+    $days = grade_timetable_selected_days($config);
+    if (count($days) === 0) {
+        throw new InvalidArgumentException("At least one selected day is required.");
+    }
+    $segments = grade_timetable_instruction_segments($config);
+    if (count($segments) === 0) {
+        throw new InvalidArgumentException("The configured school hours do not contain instructional time.");
+    }
+
+    $dayOccurrences = array_fill_keys($days, []);
+    $subjectTotals = [];
+    foreach ($subjects as $subjectIndex => $subject) {
+        $requirement = grade_timetable_subject_requirement(
+            $subject,
+            $gradeLevel,
+            $termWeeks
+        );
+        if ($requirement === null) {
+            throw new InvalidArgumentException(
+                "Every subject must use strengthened_shs metadata for a strengthened SHS schedule."
+            );
+        }
+        $subjectName = (string)$subject["subject_name"];
+        $subjectTotals[$subjectName] = [
+            "required" => $requirement["weekly_minutes"],
+            "scheduled" => 0
+        ];
+        $occurrences = grade_timetable_subject_occurrences(
+            $subject,
+            $requirement["weekly_minutes"]
+        );
+        foreach ($occurrences as $occurrenceIndex => $duration) {
+            $day = $days[($subjectIndex + $occurrenceIndex) % count($days)];
+            $dayOccurrences[$day][] = [
+                "subject_name" => $subjectName,
+                "display_order" => (int)$subject["display_order"],
+                "duration" => $duration
+            ];
+        }
+    }
+
+    $periods = [];
+    foreach ($days as $day) {
+        $occurrences = $dayOccurrences[$day];
+        usort($occurrences, static function ($left, $right): int {
+            return [$left["display_order"], $left["subject_name"]]
+                <=> [$right["display_order"], $right["subject_name"]];
+        });
+        $segmentIndex = 0;
+        $cursor = $segments[0]["start"];
+        foreach ($occurrences as $occurrence) {
+            $duration = (int)$occurrence["duration"];
+            while ($segmentIndex < count($segments)
+                && $cursor + $duration > $segments[$segmentIndex]["end"]) {
+                $segmentIndex++;
+                if ($segmentIndex < count($segments)) {
+                    $cursor = $segments[$segmentIndex]["start"];
+                }
+            }
+            if ($segmentIndex >= count($segments)) {
+                throw new InvalidArgumentException(
+                    "The configured school hours cannot accommodate the required strengthened SHS instructional time."
+                );
+            }
+            $end = $cursor + $duration;
+            $periods[] = [
+                "subject_name" => $occurrence["subject_name"],
+                "display_order" => $occurrence["display_order"],
+                "day" => $day,
+                "start_time" => grade_timetable_format_minutes($cursor),
+                "end_time" => grade_timetable_format_minutes($end),
+                "duration" => $duration
+            ];
+            $subjectTotals[$occurrence["subject_name"]]["scheduled"] += $duration;
+            $cursor = $end;
+        }
+    }
+
+    foreach ($subjectTotals as $subjectName => $totals) {
+        if ($totals["scheduled"] !== $totals["required"]) {
+            throw new InvalidArgumentException(
+                "The generated schedule cannot satisfy the required instructional time for "
+                . $subjectName . "."
+            );
+        }
+    }
+    return $periods;
+}
+
 function generate_grade_timetable_periods(array $config, array $subjects): array
 {
+    $hasStrengthenedShs = false;
+    foreach ($subjects as $subject) {
+        if (($subject["curriculum_type"] ?? null)
+            === GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS) {
+            $hasStrengthenedShs = true;
+            break;
+        }
+    }
+    if ($hasStrengthenedShs) {
+        return generate_strengthened_shs_timetable_periods($config, $subjects);
+    }
+
     $classStart = grade_timetable_minutes($config["class_start"]);
     $classEnd = grade_timetable_minutes($config["class_end"]);
     $breakIntervals = [];
@@ -418,19 +735,20 @@ function create_grade_timetable_settings(EnrollmentPdoConnection $conn, array $c
     $afternoonBreakEnd = $breakValues["afternoon_break_end"];
     $totalSubjects = $config["total_subjects"];
     $selectedDays = $config["selected_days"];
+    $termWeeks = $config["term_weeks"];
     $stmt = $conn->prepare(
         "INSERT INTO timetable_settings
             (section_id, grade_level, schedule_type, class_start, class_end, break_enabled,
              break_start, break_duration, morning_break_start, morning_break_end,
              lunch_break_start, lunch_break_end, afternoon_break_start, afternoon_break_end,
-             total_subjects, selected_days, generated)
-         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'No')"
+             total_subjects, selected_days, term_weeks, generated)
+         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'No')"
     );
     if (!$stmt) {
         throw new RuntimeException("Could not save the grade-level timetable configuration.");
     }
     $stmt->bind_param(
-        "isssssi" . "ssssss" . "is",
+        "isssssi" . "ssssss" . "isd",
         $gradeLevel,
         $scheduleType,
         $classStart,
@@ -445,7 +763,8 @@ function create_grade_timetable_settings(EnrollmentPdoConnection $conn, array $c
         $afternoonBreakStart,
         $afternoonBreakEnd,
         $totalSubjects,
-        $selectedDays
+        $selectedDays,
+        $termWeeks
     );
     if (!$stmt->execute()) {
         $errorCode = $stmt->errno;
@@ -468,8 +787,9 @@ function insert_grade_timetable_subjects(
 ): void {
     $stmt = $conn->prepare(
         "INSERT INTO timetable_subjects
-            (setting_id, subject_name, display_order, start_time, end_time)
-         VALUES (?, ?, ?, ?, ?)"
+            (setting_id, subject_name, display_order, start_time, end_time,
+             curriculum_type, subject_type, duration_minutes, required_hours)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     if (!$stmt) {
         throw new RuntimeException("Could not save the grade-level subjects.");
@@ -478,9 +798,31 @@ function insert_grade_timetable_subjects(
     foreach ($subjects as $index => $subject) {
         $subjectName = $subject["subject_name"];
         $displayOrder = $subject["display_order"];
-        $startTime = $periods[$index]["start_time"] ?? null;
-        $endTime = $periods[$index]["end_time"] ?? null;
-        $stmt->bind_param("isiss", $settingId, $subjectName, $displayOrder, $startTime, $endTime);
+        $period = $periods[$index] ?? null;
+        $startTime = $period !== null
+            && !isset($period["day"])
+                ? $period["start_time"] ?? null
+                : null;
+        $endTime = $period !== null
+            && !isset($period["day"])
+                ? $period["end_time"] ?? null
+                : null;
+        $curriculumType = $subject["curriculum_type"] ?? null;
+        $subjectType = $subject["subject_type"] ?? null;
+        $durationMinutes = $subject["duration_minutes"] ?? null;
+        $requiredHours = $subject["required_hours"] ?? null;
+        $stmt->bind_param(
+            "isissssid",
+            $settingId,
+            $subjectName,
+            $displayOrder,
+            $startTime,
+            $endTime,
+            $curriculumType,
+            $subjectType,
+            $durationMinutes,
+            $requiredHours
+        );
         if (!$stmt->execute()) {
             $stmt->close();
             throw new RuntimeException("Could not save the grade-level subjects.");
@@ -506,6 +848,105 @@ function set_grade_timetable_generated(EnrollmentPdoConnection $conn, int $setti
     $stmt->close();
 }
 
+function grade_timetable_periods_are_day_specific(array $periods): bool
+{
+    foreach ($periods as $period) {
+        if (isset($period["day"])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function validate_grade_timetable_periods(
+    array $periods,
+    array $config
+): void {
+    $classStart = grade_timetable_minutes($config["class_start"]);
+    $classEnd = grade_timetable_minutes($config["class_end"]);
+    $breakIntervals = [];
+    foreach ($config["breaks"] as $break) {
+        $breakIntervals[] = [
+            "start" => grade_timetable_minutes($break["start_time"]),
+            "end" => grade_timetable_minutes($break["end_time"])
+        ];
+    }
+    $byDay = [];
+    foreach ($periods as $period) {
+        $day = (string)($period["day"] ?? "");
+        $start = grade_timetable_normalize_schedule_time(
+            (string)($period["start_time"] ?? "")
+        );
+        $end = grade_timetable_normalize_schedule_time(
+            (string)($period["end_time"] ?? "")
+        );
+        if ($day === "" || $start === null || $end === null
+            || $start >= $end) {
+            throw new InvalidArgumentException(
+                "Every generated schedule period must have a valid day and time range."
+            );
+        }
+        $startMinutes = grade_timetable_minutes($start);
+        $endMinutes = grade_timetable_minutes($end);
+        if ($startMinutes < $classStart || $endMinutes > $classEnd) {
+            throw new InvalidArgumentException(
+                "Generated schedules must stay within school hours."
+            );
+        }
+        foreach ($breakIntervals as $break) {
+            if ($startMinutes < $break["end"] && $endMinutes > $break["start"]) {
+                throw new InvalidArgumentException(
+                    "Generated schedules cannot overlap a break period."
+                );
+            }
+        }
+        $byDay[$day][] = [
+            "start" => $startMinutes,
+            "end" => $endMinutes
+        ];
+    }
+    foreach ($byDay as $day => $intervals) {
+        usort($intervals, static function ($left, $right): int {
+            return $left["start"] <=> $right["start"];
+        });
+        for ($index = 1; $index < count($intervals); $index++) {
+            if ($intervals[$index]["start"] < $intervals[$index - 1]["end"]) {
+                throw new InvalidArgumentException(
+                    "Generated schedules cannot overlap within the same section on "
+                    . $day . "."
+                );
+            }
+        }
+    }
+}
+
+function grade_timetable_subject_totals(
+    array $periods,
+    int $dayCount
+): array {
+    $totals = [];
+    foreach ($periods as $period) {
+        $subjectName = (string)$period["subject_name"];
+        $duration = isset($period["duration"])
+            ? (int)$period["duration"]
+            : grade_timetable_minutes((string)$period["end_time"])
+                - grade_timetable_minutes((string)$period["start_time"]);
+        $multiplier = isset($period["day"]) ? 1 : $dayCount;
+        $totals[$subjectName] = ($totals[$subjectName] ?? 0)
+            + $duration * $multiplier;
+    }
+    ksort($totals, SORT_NATURAL | SORT_FLAG_CASE);
+    return array_map(
+        static function (int $minutes): array {
+            return [
+                "minutes" => $minutes,
+                "hours" => round($minutes / 60, 2)
+            ];
+        },
+        $totals
+    );
+}
+
 function apply_grade_timetable_to_sections(
     EnrollmentPdoConnection $conn,
     int $gradeLevel,
@@ -513,6 +954,40 @@ function apply_grade_timetable_to_sections(
     array $days,
     array $periods
 ): void {
+    if (grade_timetable_periods_are_day_specific($periods)) {
+        $insert = $conn->prepare(
+            "INSERT INTO timetable (section_id, day, subject_name, start_time, end_time)
+             VALUES (?, ?, ?, ?, ?)"
+        );
+        if (!$insert) {
+            throw new RuntimeException("Could not prepare section timetable application.");
+        }
+        foreach ($sectionIds as $sectionId) {
+            foreach ($periods as $period) {
+                $day = (string)$period["day"];
+                $subjectName = (string)$period["subject_name"];
+                $startTime = (string)$period["start_time"];
+                $endTime = (string)$period["end_time"];
+                $insert->bind_param(
+                    "issss",
+                    $sectionId,
+                    $day,
+                    $subjectName,
+                    $startTime,
+                    $endTime
+                );
+                if (!$insert->execute()) {
+                    $insert->close();
+                    throw new RuntimeException(
+                        "Could not apply the strengthened SHS timetable to all sections."
+                    );
+                }
+            }
+        }
+        $insert->close();
+        return;
+    }
+
     $registry = [];
     $existingStmt = $conn->prepare(
         "SELECT t.section_id, t.day, t.subject_name, t.start_time, t.end_time
@@ -616,7 +1091,8 @@ function apply_grade_timetable_to_sections(
 function load_grade_timetable_periods(EnrollmentPdoConnection $conn, int $settingId): array
 {
     $stmt = $conn->prepare(
-        "SELECT subject_name, display_order, start_time, end_time
+        "SELECT subject_name, display_order, start_time, end_time,
+                curriculum_type, subject_type, duration_minutes, required_hours
          FROM timetable_subjects
          WHERE setting_id = ?
          ORDER BY display_order"
@@ -624,6 +1100,7 @@ function load_grade_timetable_periods(EnrollmentPdoConnection $conn, int $settin
     if (!$stmt) {
         throw new RuntimeException("Could not load grade-level timetable subjects.");
     }
+
     $stmt->bind_param("i", $settingId);
     if (!$stmt->execute()) {
         $stmt->close();
@@ -641,7 +1118,15 @@ function load_grade_timetable_periods(EnrollmentPdoConnection $conn, int $settin
             "subject_name" => $row["subject_name"],
             "display_order" => (int)$row["display_order"],
             "start_time" => $row["start_time"],
-            "end_time" => $row["end_time"]
+            "end_time" => $row["end_time"],
+            "curriculum_type" => $row["curriculum_type"],
+            "subject_type" => $row["subject_type"],
+            "duration_minutes" => $row["duration_minutes"] === null
+                ? null
+                : (int)$row["duration_minutes"],
+            "required_hours" => $row["required_hours"] === null
+                ? null
+                : (float)$row["required_hours"]
         ];
     }
     $result->free();
@@ -649,14 +1134,58 @@ function load_grade_timetable_periods(EnrollmentPdoConnection $conn, int $settin
     return $periods;
 }
 
+function load_grade_timetable_subjects(
+    EnrollmentPdoConnection $conn,
+    int $settingId
+): array {
+    $stmt = $conn->prepare(
+        "SELECT subject_name, display_order, curriculum_type, subject_type,
+                duration_minutes, required_hours
+         FROM timetable_subjects
+         WHERE setting_id = ?
+         ORDER BY display_order"
+    );
+    if (!$stmt) {
+        throw new RuntimeException("Could not load grade-level timetable subjects.");
+    }
+    $stmt->bind_param("i", $settingId);
+    if (!$stmt->execute()) {
+        $stmt->close();
+        throw new RuntimeException("Could not load grade-level timetable subjects.");
+    }
+    $result = $stmt->get_result();
+    $subjects = [];
+    while ($row = $result->fetch_assoc()) {
+        $subjects[] = [
+            "subject_name" => $row["subject_name"],
+            "display_order" => (int)$row["display_order"],
+            "curriculum_type" => $row["curriculum_type"],
+            "subject_type" => $row["subject_type"],
+            "duration_minutes" => $row["duration_minutes"] === null
+                ? null
+                : (int)$row["duration_minutes"],
+            "required_hours" => $row["required_hours"] === null
+                ? null
+                : (float)$row["required_hours"]
+        ];
+    }
+    $result->free();
+    $stmt->close();
+    return $subjects;
+}
+
 function apply_grade_timetable_to_new_sections(
     EnrollmentPdoConnection $conn,
     int $gradeLevel,
     array $sectionIds,
     int $settingId
-): bool {
+): array|false {
     $stmt = $conn->prepare(
-        "SELECT selected_days, total_subjects
+        "SELECT selected_days, total_subjects, term_weeks,
+                schedule_type, class_start, class_end,
+                morning_break_start, morning_break_end,
+                lunch_break_start, lunch_break_end,
+                afternoon_break_start, afternoon_break_end
          FROM timetable_settings
          WHERE setting_id = ? AND grade_level = ?
          FOR UPDATE"
@@ -678,12 +1207,39 @@ function apply_grade_timetable_to_new_sections(
     $result->free();
     $stmt->close();
 
-    $periods = load_grade_timetable_periods($conn, $settingId);
-    if (count($periods) !== (int)$config["total_subjects"]) {
+    $subjects = load_grade_timetable_subjects($conn, $settingId);
+    if (count($subjects) !== (int)$config["total_subjects"]) {
         return false;
+    }
+    $subjects = normalize_grade_timetable_subjects(
+        $subjects,
+        (int)$config["total_subjects"],
+        $gradeLevel
+    );
+    $breaks = [];
+    foreach (["morning", "lunch", "afternoon"] as $name) {
+        $start = $config[$name . "_break_start"];
+        $end = $config[$name . "_break_end"];
+        if ($start !== null && $end !== null) {
+            $breaks[] = ["name" => $name, "start_time" => $start, "end_time" => $end];
+        }
+    }
+    $scheduleConfig = [
+        "grade_level" => $gradeLevel,
+        "schedule_type" => $config["schedule_type"],
+        "class_start" => $config["class_start"],
+        "class_end" => $config["class_end"],
+        "total_subjects" => (int)$config["total_subjects"],
+        "selected_days" => $config["selected_days"],
+        "term_weeks" => $config["term_weeks"],
+        "breaks" => $breaks
+    ];
+    $periods = generate_grade_timetable_periods($scheduleConfig, $subjects);
+    if (grade_timetable_periods_are_day_specific($periods)) {
+        validate_grade_timetable_periods($periods, $scheduleConfig);
     }
     $days = array_values(array_filter(array_map("trim", explode(",", $config["selected_days"]))));
     apply_grade_timetable_to_sections($conn, $gradeLevel, $sectionIds, $days, $periods);
-    return true;
+    return $periods;
 }
 ?>

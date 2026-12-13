@@ -50,7 +50,7 @@ try {
         "SELECT grade_level, schedule_type, class_start, class_end, total_subjects,
                 selected_days, morning_break_start, morning_break_end,
                 lunch_break_start, lunch_break_end,
-                afternoon_break_start, afternoon_break_end
+                afternoon_break_start, afternoon_break_end, term_weeks
          FROM timetable_settings
          WHERE setting_id = ? AND grade_level IS NOT NULL AND section_id IS NULL
          FOR UPDATE"
@@ -73,7 +73,8 @@ try {
     $settingStmt->close();
 
     $subjectStmt = $conn->prepare(
-        "SELECT subject_name, display_order, start_time, end_time
+        "SELECT subject_name, display_order, start_time, end_time,
+                curriculum_type, subject_type, duration_minutes, required_hours
          FROM timetable_subjects
          WHERE setting_id = ?
          ORDER BY display_order
@@ -94,7 +95,15 @@ try {
     while ($subject = $subjectResult->fetch_assoc()) {
         $subjects[] = [
             "subject_name" => $subject["subject_name"],
-            "display_order" => (int)$subject["display_order"]
+            "display_order" => (int)$subject["display_order"],
+            "curriculum_type" => $subject["curriculum_type"],
+            "subject_type" => $subject["subject_type"],
+            "duration_minutes" => $subject["duration_minutes"] === null
+                ? null
+                : (int)$subject["duration_minutes"],
+            "required_hours" => $subject["required_hours"] === null
+                ? null
+                : (float)$subject["required_hours"]
         ];
         if ($subject["start_time"] === null || $subject["end_time"] === null) {
             $periodsComplete = false;
@@ -103,7 +112,8 @@ try {
                 "subject_name" => $subject["subject_name"],
                 "display_order" => (int)$subject["display_order"],
                 "start_time" => $subject["start_time"],
-                "end_time" => $subject["end_time"]
+                "end_time" => $subject["end_time"],
+                "day" => $subject["day"] ?? null
             ];
         }
     }
@@ -111,8 +121,20 @@ try {
     $subjectStmt->close();
     $normalizedSubjects = normalize_grade_timetable_subjects(
         $subjects,
-        (int)$setting["total_subjects"]
+        (int)$setting["total_subjects"],
+        (int)$setting["grade_level"]
     );
+    $strengthenedShs = false;
+    foreach ($normalizedSubjects as $subject) {
+        if (($subject["curriculum_type"] ?? null)
+            === GRADE_TIMETABLE_CURRICULUM_STRENGTHENED_SHS) {
+            $strengthenedShs = true;
+            break;
+        }
+    }
+    if ($strengthenedShs) {
+        $periodsComplete = false;
+    }
 
     $days = array_values(array_filter(array_map("trim", explode(",", $setting["selected_days"]))));
     $allowedDays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -136,12 +158,16 @@ try {
         "class_end" => $setting["class_end"],
         "total_subjects" => (int)$setting["total_subjects"],
         "selected_days" => $setting["selected_days"],
+        "term_weeks" => $setting["term_weeks"],
         "breaks" => $breaks
     ];
     $instructionalMinutes = grade_timetable_available_minutes($config);
     $periods = $periodsComplete
         ? $existingPeriods
         : generate_grade_timetable_periods($config, $normalizedSubjects);
+    if (grade_timetable_periods_are_day_specific($periods)) {
+        validate_grade_timetable_periods($periods, $config);
+    }
 
     $sectionStmt = $conn->prepare(
         "SELECT section_id
@@ -209,7 +235,7 @@ try {
     }
     $existingScheduleStmt->close();
 
-    if (!$periodsComplete) {
+    if (!$periodsComplete && !$strengthenedShs) {
         $updateSubject = $conn->prepare(
             "UPDATE timetable_subjects
              SET start_time = ?, end_time = ?
@@ -248,6 +274,11 @@ try {
     generate_grade_timetable_error(500, "Grade-level timetable could not be generated.", $conn);
 }
 
+$subjectInstructionalTotals = grade_timetable_subject_totals(
+    $periods,
+    count($days)
+);
+
 $conn->close();
 echo json_encode([
     "success" => true,
@@ -256,6 +287,7 @@ echo json_encode([
     "grade_level" => $gradeLevel,
     "subjects" => $periods,
     "instructional_minutes" => $instructionalMinutes,
+    "subject_instructional_totals" => $subjectInstructionalTotals,
     "days" => $days,
     "sections_applied" => $sectionIds,
     "total_schedule_rows" => count($sectionIds) * count($days) * count($periods)

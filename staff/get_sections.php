@@ -65,7 +65,7 @@ $settingsStmt = $conn->prepare(
     "SELECT setting_id, grade_level, schedule_type, class_start, class_end, break_enabled,
             break_start, break_duration, morning_break_start, morning_break_end,
             lunch_break_start, lunch_break_end, afternoon_break_start, afternoon_break_end,
-            total_subjects, selected_days, generated
+            total_subjects, selected_days, term_weeks, generated
      FROM timetable_settings
      WHERE grade_level = ? OR section_id = ?
      ORDER BY grade_level IS NULL ASC
@@ -80,7 +80,8 @@ if (!$settingsStmt) {
     exit;
 }
 $subjectsStmt = $conn->prepare(
-    "SELECT subject_name, display_order, start_time, end_time
+    "SELECT subject_name, display_order, start_time, end_time,
+            curriculum_type, subject_type, duration_minutes, required_hours
      FROM timetable_subjects
      WHERE setting_id = ?
      ORDER BY display_order ASC"
@@ -202,6 +203,12 @@ while ($row = $result->fetch_assoc()) {
         $subjectResult = $subjectsStmt->get_result();
         while ($subject = $subjectResult->fetch_assoc()) {
             $subject["display_order"] = (int)$subject["display_order"];
+            $subject["duration_minutes"] = $subject["duration_minutes"] === null
+                ? null
+                : (int)$subject["duration_minutes"];
+            $subject["required_hours"] = $subject["required_hours"] === null
+                ? null
+                : (float)$subject["required_hours"];
             $row["subjects"][] = $subject;
         }
         $subjectResult->free();

@@ -102,6 +102,12 @@ function section_is_valid_time(string $time): bool
     return preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time) === 1;
 }
 
+function section_timetable_minutes(string $time): int
+{
+    [$hours, $minutes] = array_map("intval", explode(":", $time));
+    return $hours * 60 + $minutes;
+}
+
 function section_timetable_intervals_overlap(
     string $newStart,
     string $newEnd,
@@ -124,6 +130,120 @@ function section_timetable_intervals_overlap(
         return false;
     }
     return $newStart < $existingEnd && $newEnd > $existingStart;
+}
+
+function validate_section_timetable_school_bounds(
+    array $subjects,
+    array $settings
+): void {
+    $classStart = trim((string)($settings["class_start"] ?? ""));
+    $classEnd = trim((string)($settings["class_end"] ?? ""));
+    if (!section_is_valid_time($classStart)
+        || !section_is_valid_time($classEnd)
+        || $classStart >= $classEnd) {
+        throw new InvalidArgumentException(
+            "The timetable class_start and class_end values must form a valid range."
+        );
+    }
+    if (strlen($classStart) === 5) {
+        $classStart .= ":00";
+    }
+    if (strlen($classEnd) === 5) {
+        $classEnd .= ":00";
+    }
+
+    $breaks = [];
+    $breakEnabled = (string)($settings["break_enabled"] ?? "No");
+    if ($breakEnabled === "Yes") {
+        $legacyStart = trim((string)($settings["break_start"] ?? ""));
+        $legacyDuration = filter_var(
+            $settings["break_duration"] ?? null,
+            FILTER_VALIDATE_INT
+        );
+        if ($legacyStart !== "") {
+            if (!section_is_valid_time($legacyStart)
+                || $legacyDuration === false
+                || $legacyDuration < 1) {
+                throw new InvalidArgumentException(
+                    "The timetable break settings are invalid."
+                );
+            }
+            if (strlen($legacyStart) === 5) {
+                $legacyStart .= ":00";
+            }
+            $legacyEndMinutes = section_timetable_minutes($legacyStart)
+                + (int)$legacyDuration;
+            $breaks[] = [
+                "start" => $legacyStart,
+                "end" => sprintf(
+                    "%02d:%02d:00",
+                    intdiv($legacyEndMinutes, 60),
+                    $legacyEndMinutes % 60
+                )
+            ];
+        }
+    }
+
+    if ($breakEnabled === "Yes") {
+        foreach (["morning", "lunch", "afternoon"] as $name) {
+            $start = trim((string)($settings[$name . "_break_start"] ?? ""));
+            $end = trim((string)($settings[$name . "_break_end"] ?? ""));
+            if ($start === "" && $end === "") {
+                continue;
+            }
+            if (!section_is_valid_time($start)
+                || !section_is_valid_time($end)
+                || $start >= $end) {
+                throw new InvalidArgumentException(
+                    "The timetable break settings are invalid."
+                );
+            }
+            if (strlen($start) === 5) {
+                $start .= ":00";
+            }
+            if (strlen($end) === 5) {
+                $end .= ":00";
+            }
+            $breaks[] = ["start" => $start, "end" => $end];
+        }
+    }
+
+    foreach ($breaks as $break) {
+        if ($break["start"] < $classStart || $break["end"] > $classEnd) {
+            throw new InvalidArgumentException(
+                "The timetable break settings must stay within school hours."
+            );
+        }
+    }
+    usort($breaks, static function ($left, $right): int {
+        return strcmp($left["start"], $right["start"]);
+    });
+    for ($index = 1; $index < count($breaks); $index++) {
+        if ($breaks[$index]["start"] < $breaks[$index - 1]["end"]) {
+            throw new InvalidArgumentException(
+                "The timetable break periods cannot overlap."
+            );
+        }
+    }
+
+    foreach ($subjects as $subject) {
+        foreach ($subject["schedules"] as $schedule) {
+            $start = (string)$schedule["start_time"];
+            $end = (string)$schedule["end_time"];
+            if ($start < $classStart || $end > $classEnd) {
+                throw new InvalidArgumentException(
+                    "Manual schedules must stay within school hours."
+                );
+            }
+            foreach ($breaks as $break) {
+                if ($start < $break["end"] && $end > $break["start"]) {
+                    throw new InvalidArgumentException(
+                        "Manual schedules cannot overlap a break period."
+                    );
+                }
+            }
+        }
+    }
 }
 
 function validate_section_timetable_cross_section_conflicts(
@@ -282,6 +402,65 @@ function insert_section_timetable(
 
     insert_section_timetable_contents($conn, $settingId, $sectionId, $subjects);
     return $settingId;
+}
+
+function replace_section_timetable_schedules(
+    EnrollmentPdoConnection $conn,
+    int $sectionId,
+    array $subjects,
+    array $settings
+): void {
+    $normalizedSubjects = normalize_section_subjects($subjects, count($subjects), true);
+    validate_section_timetable_school_bounds($normalizedSubjects, $settings);
+    validate_section_timetable_cross_section_conflicts(
+        $conn,
+        $sectionId,
+        $normalizedSubjects
+    );
+
+    $delete = $conn->prepare("DELETE FROM timetable WHERE section_id = ?");
+    $insert = $conn->prepare(
+        "INSERT INTO timetable (section_id, day, subject_name, start_time, end_time)
+         VALUES (?, ?, ?, ?, ?)"
+    );
+    if (!$delete || !$insert) {
+        if ($delete) {
+            $delete->close();
+        }
+        if ($insert) {
+            $insert->close();
+        }
+        throw new RuntimeException("Could not prepare timetable replacement.");
+    }
+    $delete->bind_param("i", $sectionId);
+    if (!$delete->execute()) {
+        $delete->close();
+        $insert->close();
+        throw new RuntimeException("Could not clear the existing timetable.");
+    }
+    $delete->close();
+
+    foreach ($normalizedSubjects as $subject) {
+        foreach ($subject["schedules"] as $schedule) {
+            $subjectName = $subject["subject_name"];
+            $day = $schedule["day"];
+            $startTime = $schedule["start_time"];
+            $endTime = $schedule["end_time"];
+            $insert->bind_param(
+                "issss",
+                $sectionId,
+                $day,
+                $subjectName,
+                $startTime,
+                $endTime
+            );
+            if (!$insert->execute()) {
+                $insert->close();
+                throw new RuntimeException("Could not save the edited timetable.");
+            }
+        }
+    }
+    $insert->close();
 }
 
 function insert_section_timetable_contents(

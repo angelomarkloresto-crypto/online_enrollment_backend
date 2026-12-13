@@ -39,6 +39,7 @@ $sql = "
         s.section_name,
         s.grade_level,
         s.semester,
+        s.enrollment_period_id,
         s.strand_id,
         s.max_capacity,
         s.current_capacity,
@@ -139,6 +140,9 @@ while ($row = $result->fetch_assoc()) {
     $sectionId = (int)$row["section_id"];
     $row["section_id"] = $sectionId;
     $row["grade_level"] = (int)$row["grade_level"];
+    $row["enrollment_period_id"] = $row["enrollment_period_id"] === null
+        ? null
+        : (int)$row["enrollment_period_id"];
     $row["strand_id"] = $row["strand_id"] === null ? null : (int)$row["strand_id"];
     $row["current_capacity"] = (int)$row["current_capacity"];
     $row["max_capacity"] = (int)$row["max_capacity"];

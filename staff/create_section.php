@@ -5,6 +5,7 @@ require_once "../config/on_site_helpers.php";
 require_once "../config/section_timetable.php";
 require_once "../config/grade_timetable.php";
 require_once "../config/section_semester.php";
+require_once "../config/enrollment_periods.php";
 
 header("Content-Type: application/json");
 on_site_require_staff($conn);
@@ -30,6 +31,26 @@ try {
     $semester = section_semester_for_grade($gradeLevel, $data["semester"] ?? null);
 } catch (InvalidArgumentException $exception) {
     section_creation_error(400, $exception->getMessage(), $conn);
+}
+
+$enrollmentPeriodId = filter_var(
+    $data["enrollment_period_id"] ?? null,
+    FILTER_VALIDATE_INT
+);
+if (!$enrollmentPeriodId || $enrollmentPeriodId < 1) {
+    section_creation_error(400, "A valid enrollment_period_id is required.", $conn);
+}
+$enrollmentPeriod = load_enrollment_period($conn, $enrollmentPeriodId);
+if (!is_array($enrollmentPeriod)
+    || ($enrollmentPeriod["status"] ?? null) !== "Open"
+    || !enrollment_period_date_is_open($enrollmentPeriod)
+    || enrollment_period_submission_semester($enrollmentPeriod, $gradeLevel)
+        !== $semester) {
+    section_creation_error(
+        400,
+        "The selected enrollment period does not apply to this grade and semester.",
+        $conn
+    );
 }
 
 $sectionEntries = $data["sections"] ?? null;
@@ -195,14 +216,18 @@ try {
     $duplicateCheck = $conn->prepare(
         "SELECT section_id, section_name
          FROM sections
-         WHERE grade_level = ? AND LOWER(section_name) = LOWER(?)
+         WHERE grade_level = ?
+           AND semester IS NOT DISTINCT FROM ?
+           AND enrollment_period_id IS NOT DISTINCT FROM ?
+           AND LOWER(BTRIM(section_name)) = LOWER(BTRIM(?))
          LIMIT 1
          FOR UPDATE"
     );
     $insertSection = $conn->prepare(
         "INSERT INTO sections
-            (section_name, grade_level, strand_id, max_capacity, current_capacity, semester)
-         VALUES (?, ?, ?, ?, 0, ?)"
+        (section_name, grade_level, strand_id, max_capacity, current_capacity,
+         semester, enrollment_period_id)
+     VALUES (?, ?, ?, ?, 0, ?, ?)"
     );
     if (!$duplicateCheck || !$insertSection) {
         throw new RuntimeException("Could not prepare section creation.");
@@ -211,7 +236,13 @@ try {
     foreach ($sections as $section) {
         $stage = "section_name_check";
         $sectionName = $section["section_name"];
-        $duplicateCheck->bind_param("is", $gradeLevel, $sectionName);
+        $duplicateCheck->bind_param(
+            "isis",
+            $gradeLevel,
+            $semester,
+            $enrollmentPeriodId,
+            $sectionName
+        );
         if (!$duplicateCheck->execute()) {
             throw new RuntimeException("Could not validate section names.");
         }
@@ -227,7 +258,15 @@ try {
         $strandId = $section["strand_id"];
         $maxCapacity = $section["max_capacity"];
         $stage = "section_insert";
-        $insertSection->bind_param("siiis", $sectionName, $gradeLevel, $strandId, $maxCapacity, $semester);
+        $insertSection->bind_param(
+            "siiisi",
+            $sectionName,
+            $gradeLevel,
+            $strandId,
+            $maxCapacity,
+            $semester,
+            $enrollmentPeriodId
+        );
         if (!$insertSection->execute()) {
             throw new RuntimeException("Could not create the sections.");
         }

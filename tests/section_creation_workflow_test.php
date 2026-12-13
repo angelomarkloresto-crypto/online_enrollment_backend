@@ -52,12 +52,9 @@ assert_section_workflow(
 assert_section_workflow(
     strpos($endpoint, 'max_capacity must be a positive integer.') !== false
         && strpos($endpoint, 'strand_id must be a positive integer when provided.') !== false
-        && strpos(
-            $endpoint,
-            'INSERT INTO sections
-            (section_name, grade_level, strand_id, max_capacity, current_capacity, semester)'
-        ) !== false
-        && strpos($endpoint, 'VALUES (?, ?, ?, ?, 0, ?)') !== false
+        && strpos($endpoint, 'INSERT INTO sections') !== false
+        && strpos($endpoint, 'semester, enrollment_period_id') !== false
+        && strpos($endpoint, 'VALUES (?, ?, ?, ?, 0, ?, ?)') !== false
         && strpos($endpoint, '$semester = section_semester_for_grade($gradeLevel, $data["semester"] ?? null);') !== false,
     "Section creation must preserve capacity rules and persist the validated semester."
 );

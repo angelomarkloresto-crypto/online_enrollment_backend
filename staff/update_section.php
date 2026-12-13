@@ -41,7 +41,7 @@ if ($gradeLevel >= 11 && $strandId === null) {
 
 $conn->begin_transaction();
 $currentStmt = $conn->prepare(
-    "SELECT grade_level, semester, current_capacity
+    "SELECT grade_level, semester, current_capacity, enrollment_period_id
      FROM sections
      WHERE section_id = ?
      FOR UPDATE"
@@ -66,6 +66,9 @@ $currentSection = $currentResult->fetch_assoc();
 $currentGradeLevel = (int)$currentSection["grade_level"];
 $currentSemester = $currentSection["semester"];
 $currentCapacity = (int)$currentSection["current_capacity"];
+$currentEnrollmentPeriodId = $currentSection["enrollment_period_id"] === null
+    ? null
+    : (int)$currentSection["enrollment_period_id"];
 $currentStmt->close();
 try {
     $semester = section_semester_for_update(
@@ -87,7 +90,11 @@ if ($maxCapacity < $currentCapacity) {
 $duplicateCheck = $conn->prepare(
     "SELECT section_id
      FROM sections
-     WHERE section_name = ? AND grade_level = ? AND section_id <> ?
+     WHERE LOWER(BTRIM(section_name)) = LOWER(BTRIM(?))
+       AND grade_level = ?
+       AND semester IS NOT DISTINCT FROM ?
+       AND enrollment_period_id IS NOT DISTINCT FROM ?
+       AND section_id <> ?
      LIMIT 1
      FOR UPDATE"
 );
@@ -95,7 +102,14 @@ if (!$duplicateCheck) {
     $conn->rollback();
     update_section_error(500, "Could not validate the section name.", $conn);
 }
-$duplicateCheck->bind_param("sii", $sectionName, $gradeLevel, $sectionId);
+$duplicateCheck->bind_param(
+    "sisii",
+    $sectionName,
+    $gradeLevel,
+    $semester,
+    $currentEnrollmentPeriodId,
+    $sectionId
+);
 if (!$duplicateCheck->execute()) {
     $duplicateCheck->close();
     $conn->rollback();
